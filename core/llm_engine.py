@@ -1,0 +1,53 @@
+from abc import ABC, abstractmethod
+import httpx
+
+
+class LLMProvider(ABC):
+    name = "base"
+
+    @abstractmethod
+    async def generate(self, prompt: str, system: str | None = None) -> str:
+        raise NotImplementedError
+
+
+class MockProvider(LLMProvider):
+    name = "mock"
+
+    async def generate(self, prompt: str, system: str | None = None) -> str:
+        # Deterministic local response for setup, tests, and demonstrations.
+        return (
+            "【NEURAL-LAB Mock 模式】\n"
+            "当前没有连接真实语言模型，因此这是一条本地演示回复。\n\n"
+            f"你提出的问题是：{prompt}\n\n"
+            "你可以在 .env 中配置兼容 Chat Completions API 的模型服务，"
+            "再重新启动应用以获得真实模型生成结果。"
+        )
+
+
+class OpenAICompatibleProvider(LLMProvider):
+    name = "openai_compatible"
+
+    def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 30.0):
+        if not api_key:
+            raise ValueError("LLM_API_KEY 未配置")
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+
+    async def generate(self, prompt: str, system: str | None = None) -> str:
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        payload = {"model": self.model, "messages": messages, "temperature": 0.3}
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
+            data = response.json()
+        try:
+            return data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError("模型服务返回的数据格式不符合 Chat Completions 规范") from exc

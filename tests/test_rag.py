@@ -25,20 +25,19 @@ def test_knowledge_base_persists_chunks_and_ids_across_rebuild(tmp_path):
     first_id = knowledge_base.add_document(
         "Transformer 笔记", "Transformer 使用自注意力机制处理序列。"
     )
+    # Re-submitting the same title and content is deduplicated
+    # instead of storing a second copy.
     duplicate_id = knowledge_base.add_document(
         "Transformer 笔记", "Transformer 使用自注意力机制处理序列。"
     )
-    assert duplicate_id > first_id
+    assert duplicate_id == first_id
 
     rebuilt = KnowledgeBase(database_path=str(database_path))
     results = rebuilt.search("自注意力机制", top_k=10)
-    assert [result["chunk_id"] for result in results] == [
-        first_id,
-        duplicate_id,
-    ]
+    assert [result["chunk_id"] for result in results] == [first_id]
 
     next_id = rebuilt.add_document("RAG 笔记", "RAG 会先检索证据再生成回答。")
-    assert next_id > duplicate_id
+    assert next_id > first_id
 
     rebuilt_again = KnowledgeBase(database_path=str(database_path))
     rag_results = rebuilt_again.search("检索证据")
@@ -59,3 +58,55 @@ def test_persistent_store_add_many_is_atomic(tmp_path):
 
     rebuilt = TfidfStore(database_path=str(database_path))
     assert rebuilt.search("残留") == []
+
+
+def test_upsert_updates_document_and_delete_removes_it(tmp_path):
+    database_path = tmp_path / "neural_lab.db"
+    kb = KnowledgeBase(database_path=str(database_path))
+
+    created = kb.upsert_document("笔记", "旧版本讲的是苹果种植。")
+    assert created["status"] == "created"
+    unchanged = kb.upsert_document("笔记", "旧版本讲的是苹果种植。")
+    assert unchanged["status"] == "unchanged"
+    assert unchanged["first_chunk_id"] == created["first_chunk_id"]
+
+    updated = kb.upsert_document("笔记", "新版本讲的是香蕉种植。")
+    assert updated["status"] == "updated"
+    assert updated["removed_chunks"] == 1
+    assert kb.search("苹果") == []
+    assert kb.search("香蕉")[0]["chunk_id"] == updated["first_chunk_id"]
+
+    # The replacement, not the old copy, survives a rebuild.
+    rebuilt = KnowledgeBase(database_path=str(database_path))
+    assert rebuilt.search("苹果") == []
+    assert rebuilt.search("香蕉")
+
+    assert rebuilt.delete_document("笔记") == 1
+    assert rebuilt.search("香蕉") == []
+    assert rebuilt.delete_document("笔记") == 0
+    assert KnowledgeBase(database_path=str(database_path)).search("香蕉") == []
+
+
+def test_upsert_replacing_long_document_leaves_no_stale_chunks():
+    kb = KnowledgeBase()
+    long_text = "紫色河马在河边散步。" * 120  # spans several chunks
+    created = kb.upsert_document("长文档", long_text)
+    assert len(created["chunk_ids"]) > 1
+    kb.upsert_document("其他文档", "蓝色鲸鱼在海里游泳。")
+
+    updated = kb.upsert_document("长文档", "绿色青蛙在池塘边跳跃。")
+    assert updated["status"] == "updated"
+    assert updated["removed_chunks"] == len(created["chunk_ids"])
+    assert len(updated["chunk_ids"]) == 1
+    # Single-character tokens can still match other documents, so
+    # check the stale text itself is gone rather than an empty result.
+    assert all("紫色河马" not in r["text"] for r in kb.search("紫色河马", top_k=10))
+    assert kb.search("绿色青蛙")
+    # A different document is untouched by the replacement.
+    assert kb.search("蓝色鲸鱼")
+
+
+def test_delete_document_rejects_empty_title():
+    kb = KnowledgeBase()
+    with pytest.raises(ValueError):
+        kb.delete_document("   ")

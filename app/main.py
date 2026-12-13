@@ -64,13 +64,43 @@ async def chat(request: ChatRequest):
     return ChatResponse(answer=answer, session_id=request.session_id, provider=model_router.provider.name)
 
 
-@app.post("/documents")
-async def add_document(request: DocumentRequest):
+def _upsert_document(request: DocumentRequest):
     try:
-        chunk_id = knowledge_base.add_document(request.title, request.text)
+        result = knowledge_base.upsert_document(request.title, request.text)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"status": "added", "first_chunk_id": chunk_id, "title": request.title}
+    # Keep the original "added" wording for a brand-new document;
+    # "unchanged" means the identical submission was deduplicated and
+    # "updated" means it replaced the previous version of the title.
+    status = "added" if result["status"] == "created" else result["status"]
+    return {
+        "status": status,
+        "first_chunk_id": result["first_chunk_id"],
+        "chunk_count": len(result["chunk_ids"]),
+        "removed_chunks": result["removed_chunks"],
+        "title": result["title"],
+    }
+
+
+@app.post("/documents")
+async def add_document(request: DocumentRequest):
+    return _upsert_document(request)
+
+
+@app.put("/documents")
+async def update_document(request: DocumentRequest):
+    return _upsert_document(request)
+
+
+@app.delete("/documents")
+async def delete_document(title: str):
+    try:
+        removed = knowledge_base.delete_document(title)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if removed == 0:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return {"status": "deleted", "title": title.strip(), "removed_chunks": removed}
 
 
 @app.post("/retrieve")

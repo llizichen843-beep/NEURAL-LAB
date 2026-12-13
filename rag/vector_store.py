@@ -161,6 +161,139 @@ class TfidfStore:
             self._refresh_locked()
             return added_ids
 
+    @staticmethod
+    def _document_chunks(chunks: list[Chunk], title: str) -> list[Chunk]:
+        """Chunks belonging to document ``title``, in chunk order.
+
+        A document's chunks are titled ``"<title> · <n>"`` with ``n``
+        starting at 1. Matching the full pattern (rather than a prefix)
+        keeps a document literally titled e.g. ``"笔记 · 2"`` distinct
+        from chunk 2 of ``"笔记"``.
+        """
+
+        pattern = re.compile(rf"^{re.escape(title)} · (\d+)$")
+        matched = []
+        for chunk in chunks:
+            match = pattern.match(chunk.title)
+            if match:
+                matched.append((int(match.group(1)), chunk.chunk_id, chunk))
+        matched.sort(key=lambda item: (item[0], item[1]))
+        return [chunk for _, _, chunk in matched]
+
+    def upsert_document(self, title: str, chunk_texts: list[str]) -> dict:
+        """Insert or replace a whole document, keyed by its title.
+
+        Re-submitting identical content is a no-op (``"unchanged"``)
+        instead of creating duplicate chunks. Submitting different
+        content under an existing title atomically replaces all of its
+        old chunks (``"updated"``), so stale chunks from a longer
+        earlier version cannot survive. A new title is ``"created"``.
+        Duplicates left by older versions under the same title are
+        collapsed by the same replacement.
+        """
+
+        title = title.strip()
+        if not title:
+            raise ValueError("文档标题不能为空")
+        validated = [
+            self._validate_chunk(f"{title} · {index + 1}", text)
+            for index, text in enumerate(chunk_texts)
+        ]
+        if not validated:
+            raise ValueError("文档内容不能为空")
+        new_texts = [text for _, text in validated]
+
+        with self._lock:
+            if self.database_path is None:
+                existing = self._document_chunks(self.chunks, title)
+                if [chunk.text for chunk in existing] == new_texts and [
+                    chunk.title for chunk in existing
+                ] == [chunk_title for chunk_title, _ in validated]:
+                    return {
+                        "status": "unchanged",
+                        "chunk_ids": [chunk.chunk_id for chunk in existing],
+                        "removed_chunks": 0,
+                    }
+                removed_ids = {chunk.chunk_id for chunk in existing}
+                self.chunks = [
+                    chunk
+                    for chunk in self.chunks
+                    if chunk.chunk_id not in removed_ids
+                ]
+                added = []
+                for chunk_title, text in validated:
+                    chunk = Chunk(self._next_id, chunk_title, text)
+                    self._next_id += 1
+                    added.append(chunk)
+                self.chunks.extend(added)
+                return {
+                    "status": "updated" if existing else "created",
+                    "chunk_ids": [chunk.chunk_id for chunk in added],
+                    "removed_chunks": len(existing),
+                }
+
+            with self._connect() as conn:
+                existing = self._document_chunks(
+                    self._load_chunks(conn), title
+                )
+                if [chunk.text for chunk in existing] == new_texts and [
+                    chunk.title for chunk in existing
+                ] == [chunk_title for chunk_title, _ in validated]:
+                    result = {
+                        "status": "unchanged",
+                        "chunk_ids": [chunk.chunk_id for chunk in existing],
+                        "removed_chunks": 0,
+                    }
+                else:
+                    conn.executemany(
+                        "DELETE FROM knowledge_chunks WHERE id = ?",
+                        [(chunk.chunk_id,) for chunk in existing],
+                    )
+                    added_ids = []
+                    for chunk_title, text in validated:
+                        cursor = conn.execute(
+                            "INSERT INTO knowledge_chunks(title, text)"
+                            " VALUES (?, ?)",
+                            (chunk_title, text),
+                        )
+                        added_ids.append(cursor.lastrowid)
+                    result = {
+                        "status": "updated" if existing else "created",
+                        "chunk_ids": added_ids,
+                        "removed_chunks": len(existing),
+                    }
+            self._refresh_locked()
+            return result
+
+    def delete_document(self, title: str) -> int:
+        """Delete every chunk of document ``title``; return the count."""
+
+        title = title.strip()
+        if not title:
+            raise ValueError("文档标题不能为空")
+
+        with self._lock:
+            if self.database_path is None:
+                existing = self._document_chunks(self.chunks, title)
+                removed_ids = {chunk.chunk_id for chunk in existing}
+                self.chunks = [
+                    chunk
+                    for chunk in self.chunks
+                    if chunk.chunk_id not in removed_ids
+                ]
+                return len(existing)
+
+            with self._connect() as conn:
+                existing = self._document_chunks(
+                    self._load_chunks(conn), title
+                )
+                conn.executemany(
+                    "DELETE FROM knowledge_chunks WHERE id = ?",
+                    [(chunk.chunk_id,) for chunk in existing],
+                )
+            self._refresh_locked()
+            return len(existing)
+
     def search(self, query: str, top_k: int = 3) -> list[dict]:
         if not 1 <= top_k <= 100:
             raise ValueError("top_k 必须在 1 到 100 之间")

@@ -1,0 +1,18 @@
+# Never copy secrets or local state into the image.
+.git
+.env
+.env.*
+!.env.example
+data
+*.db
+*.sqlite
+*.sqlite3
+
+# Development-only files
+.venv
+venv
+__pycache__
+.pytest_cache
+.idea
+.vscode
+.DS_Store

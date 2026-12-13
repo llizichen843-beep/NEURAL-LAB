@@ -24,15 +24,32 @@ class ConversationMemory:
         return sqlite3.connect(self.database_path, check_same_thread=False)
 
     def add(self, session_id: str, role: str, content: str) -> None:
-        if role not in {"user", "assistant", "system"}:
-            raise ValueError("不支持的消息角色")
+        self.add_many(session_id, [(role, content)])
+
+    def add_many(
+        self, session_id: str, messages: list[tuple[str, str]]
+    ) -> None:
+        if not session_id.strip():
+            raise ValueError("session_id 不能为空")
+        if not messages:
+            return
+        for role, content in messages:
+            if role not in {"user", "assistant", "system"}:
+                raise ValueError("不支持的消息角色")
+            if not content.strip():
+                raise ValueError("消息内容不能为空")
         with self._lock, self._connect() as conn:
-            conn.execute(
+            conn.executemany(
                 "INSERT INTO messages(session_id, role, content) VALUES (?, ?, ?)",
-                (session_id, role, content),
+                [
+                    (session_id, role, content)
+                    for role, content in messages
+                ],
             )
 
     def get_recent(self, session_id: str, limit: int = 12) -> list[dict[str, str]]:
+        if not 1 <= limit <= 100:
+            raise ValueError("limit 必须在 1 到 100 之间")
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT role, content FROM messages WHERE session_id=? ORDER BY id DESC LIMIT ?",

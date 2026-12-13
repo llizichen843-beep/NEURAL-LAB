@@ -8,6 +8,8 @@ def normalize(text: str) -> list[str]:
 def token_precision_recall_f1(prediction: str, reference: str) -> dict[str, float]:
     pred = normalize(prediction)
     ref = normalize(reference)
+    if not pred and not ref:
+        return {"precision": 1.0, "recall": 1.0, "f1": 1.0}
     if not pred or not ref:
         return {"precision": 0.0, "recall": 0.0, "f1": 0.0}
     from collections import Counter

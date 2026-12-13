@@ -10,7 +10,7 @@ class ModelRouter:
 
 
 def build_model_router(settings) -> ModelRouter:
-    provider_name = settings.llm_provider.lower()
+    provider_name = settings.llm_provider.strip().lower()
     if provider_name == "mock":
         provider = MockProvider()
     elif provider_name == "openai_compatible":

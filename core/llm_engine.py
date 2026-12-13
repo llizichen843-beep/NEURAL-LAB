@@ -1,4 +1,6 @@
 from abc import ABC, abstractmethod
+from urllib.parse import urlparse
+
 import httpx
 
 
@@ -28,9 +30,18 @@ class OpenAICompatibleProvider(LLMProvider):
     name = "openai_compatible"
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 30.0):
-        if not api_key:
+        api_key = api_key.strip()
+        if not api_key or api_key == "replace_with_your_api_key":
             raise ValueError("LLM_API_KEY 未配置")
-        self.base_url = base_url.rstrip("/")
+        parsed_url = urlparse(base_url.strip())
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+            raise ValueError("LLM_BASE_URL 必须是有效的 http/https 地址")
+        model = model.strip()
+        if not model:
+            raise ValueError("LLM_MODEL 不能为空")
+        if not 0 < timeout <= 300:
+            raise ValueError("LLM_TIMEOUT_SECONDS 必须在 0 到 300 之间")
+        self.base_url = base_url.strip().rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
@@ -48,6 +59,9 @@ class OpenAICompatibleProvider(LLMProvider):
             response.raise_for_status()
             data = response.json()
         try:
-            return data["choices"][0]["message"]["content"]
+            content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise RuntimeError("模型服务返回的数据格式不符合 Chat Completions 规范") from exc
+        if not isinstance(content, str) or not content.strip():
+            raise RuntimeError("模型服务返回了空内容或非文本内容")
+        return content

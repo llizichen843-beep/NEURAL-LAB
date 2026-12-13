@@ -37,12 +37,18 @@ NEURAL-LAB/
 │   └── executor.py
 ├── evaluation/
 │   └── metrics.py
+├── polyglot-lab/          # 五语言 BM25 一致性实验
+├── docs/
+│   └── GITHUB_PORTFOLIO_PLAN.md
 ├── tests/
+│   ├── conftest.py
 │   ├── test_rag.py
-│   └── test_api.py
+│   ├── test_api.py
+│   └── test_regressions.py
 ├── .github/workflows/ci.yml
 ├── .env.example
 ├── .gitignore
+├── .dockerignore
 ├── Dockerfile
 ├── requirements.txt
 └── README.md
@@ -92,7 +98,7 @@ LLM_MODEL=gpt-4o-mini
 
 **安全要求：**
 - 不要把 `.env`、API Key、密码或访问令牌提交到 GitHub。
-- `.gitignore` 已忽略 `.env`。
+- `.gitignore` 已忽略 `.env` 和本地数据库，`.dockerignore` 也会阻止它们进入 Docker 镜像。
 - 如果密钥意外公开，应立即在服务商控制台撤销并重新生成。
 - 不要把 API Key 写进前端代码或公开仓库。
 

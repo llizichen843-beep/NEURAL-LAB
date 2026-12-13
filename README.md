@@ -118,12 +118,25 @@ curl -X POST http://127.0.0.1:8000/chat \
   -d '{"message":"解释什么是 Transformer","session_id":"demo"}'
 ```
 
-### 添加知识文档
+### 添加、更新与删除知识文档
+
+文档以标题为标识：重复提交相同标题和内容会被去重（返回
+`"status":"unchanged"`，不产生副本）；同标题提交新内容会原子替换
+旧版本的全部块（返回 `"status":"updated"`）；新标题返回
+`"status":"added"`。
 
 ```bash
 curl -X POST http://127.0.0.1:8000/documents \
   -H "Content-Type: application/json" \
   -d '{"title":"Transformer 笔记","text":"Transformer 使用自注意力机制处理序列信息。"}'
+
+# 更新同一文档（PUT 与 POST 语义相同，PUT 更明确表达替换意图）
+curl -X PUT http://127.0.0.1:8000/documents \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Transformer 笔记","text":"更新后的笔记内容。"}'
+
+# 删除文档（不存在时返回 404）
+curl -X DELETE "http://127.0.0.1:8000/documents?title=Transformer%20%E7%AC%94%E8%AE%B0"
 ```
 
 ### 检索知识
@@ -153,7 +166,7 @@ pytest -q
 ## 5. 下一阶段建议
 
 1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
-2. 在现有 SQLite 持久化之上添加文档更新/删除机制，规模需要时再评估专用向量数据库。
+2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
 3. 为 Agent 增加结构化计划、超时、调用预算和审计日志。
 4. 增加流式输出、用户认证、速率限制和部署配置。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。

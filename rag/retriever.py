@@ -14,7 +14,14 @@ class KnowledgeBase:
             raise ValueError("store 与 database_path 不能同时指定")
         self.store = store or TfidfStore(database_path=database_path)
 
-    def add_document(self, title: str, text: str) -> int:
+    def upsert_document(self, title: str, text: str) -> dict:
+        """Add a document, or replace it if the title already exists.
+
+        The title identifies a document: identical re-submissions are
+        deduplicated (``"unchanged"``) and changed content replaces
+        the old chunks (``"updated"``) instead of piling up copies.
+        """
+
         title = title.strip()
         text = text.strip()
         if not title:
@@ -24,13 +31,25 @@ class KnowledgeBase:
         chunks = split_text(text)
         if not chunks:
             raise ValueError("文档内容不能为空")
-        chunk_ids = self.store.add_many(
-            [
-                (f"{title} · {index + 1}", chunk)
-                for index, chunk in enumerate(chunks)
-            ]
-        )
-        return chunk_ids[0]
+        result = self.store.upsert_document(title, chunks)
+        return {
+            "status": result["status"],
+            "title": title,
+            "first_chunk_id": result["chunk_ids"][0],
+            "chunk_ids": result["chunk_ids"],
+            "removed_chunks": result["removed_chunks"],
+        }
+
+    def add_document(self, title: str, text: str) -> int:
+        return self.upsert_document(title, text)["first_chunk_id"]
+
+    def delete_document(self, title: str) -> int:
+        """Delete the document with this title; return chunks removed."""
+
+        title = title.strip()
+        if not title:
+            raise ValueError("文档标题不能为空")
+        return self.store.delete_document(title)
 
     def search(self, query: str, top_k: int = 3) -> list[dict]:
         query = query.strip()

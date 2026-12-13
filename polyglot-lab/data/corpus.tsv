@@ -1,0 +1,12 @@
+rag	检索增强生成	检索增强生成先从知识库检索证据，再生成带引用的回答，从而减少模型幻觉。
+bm25	BM25 排序	BM25 使用词频、逆文档频率和文档长度归一化进行排序，对关键词堆砌不敏感。
+tfidf	TF-IDF 向量	TF-IDF 把文档表示成稀疏向量，用余弦相似度衡量主题接近程度。
+embedding	向量嵌入	Embedding 把文本映射到稠密向量空间，语义相近的文本向量距离更近。
+rust	Rust 性能	Rust 通过所有权系统在编译期保证内存安全，适合高性能检索引擎。
+golang	Go 并发	Go 的 goroutine 和 channel 让并发抓取与索引流水线写起来简单。
+typescript	TypeScript 前端	TypeScript 为 JavaScript 增加静态类型，适合构建知识图谱可视化界面。
+wasm	WebAssembly	WebAssembly 让 C++ 和 Rust 代码在浏览器中以接近原生的速度运行。
+python	Python 生态	Python 拥有丰富的机器学习生态，适合快速实验与评估脚本。
+eval	检索评估	Recall 与 MRR 是评估检索系统质量的常用指标，需要真实问题集。
+chunk	文档分块	按标题和段落分块并保留重叠，可以保留语义完整性与引用行号。
+agent	智能体	智能体通过规划、工具调用和记忆完成多步骤任务，而不只是回答问题。

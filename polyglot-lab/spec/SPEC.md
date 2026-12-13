@@ -1,0 +1,48 @@
+# Polyglot BM25 Specification v1
+
+One specification, five implementations: Python, TypeScript, C++ (+WebAssembly),
+Go and Rust. Every implementation must produce the same ranking and, within
+floating-point tolerance, the same scores for the shared corpus.
+
+## Corpus format
+
+UTF-8 TSV, one document per line, no tabs or newlines inside fields:
+
+```
+id<TAB>title<TAB>text
+```
+
+## Tokenisation
+
+1. ASCII letters are lower-cased. A maximal run of `[a-z0-9]` is one token.
+2. A maximal run of Han characters (U+3400–U+4DBF, U+4E00–U+9FFF) contributes
+   every unigram and every adjacent bigram.
+3. Everything else is a separator. No stop-word removal (determinism first).
+4. A document's token stream is `title tokens × 2 + text tokens`
+   (title weighting by repetition).
+
+## Scoring (BM25)
+
+For unique query terms `t`, document `d`:
+
+```
+idf(t)   = ln(1 + (N - df(t) + 0.5) / (df(t) + 0.5))
+score(d) = Σ idf(t) · tf(t,d)·(k1+1) / (tf(t,d) + k1·(1 - b + b·|d|/avgdl))
+k1 = 1.5, b = 0.75
+```
+
+Only documents with `score > 0` are returned, sorted by score descending,
+ties broken by document id ascending. Output is one `id<TAB>score` line per
+result, score printed with 6 decimal places. The CLI contract for every
+implementation is:
+
+```
+engine <corpus.tsv> <query> [top_k]
+```
+
+## Conformance
+
+`tools/conformance.py` runs every available engine over `data/queries.tsv`,
+checks the expected top-1 document, and cross-checks full rankings and scores
+between implementations (tolerance 1e-4). A missing toolchain is reported as
+SKIP locally and is a failure in CI, where all toolchains are installed.

@@ -1,0 +1,28 @@
+# One service per language; each runs its engine on the shared corpus.
+# Usage: docker compose run --rm <python|typescript|cpp|go|rust>
+services:
+  python:
+    image: python:3.12-slim
+    volumes: [".:/lab"]
+    working_dir: /lab
+    command: ["python3", "python/engine.py", "data/corpus.tsv", "检索增强生成为什么能减少幻觉"]
+  typescript:
+    image: oven/bun:1
+    volumes: [".:/lab"]
+    working_dir: /lab
+    command: ["bun", "run", "typescript/engine.ts", "data/corpus.tsv", "Rust 内存安全"]
+  cpp:
+    image: gcc:13
+    volumes: [".:/lab"]
+    working_dir: /lab
+    command: ["sh", "-c", "make -C cpp engine && ./cpp/engine data/corpus.tsv '浏览器中运行 C++'"]
+  go:
+    image: golang:1.23
+    volumes: [".:/lab"]
+    working_dir: /lab/go
+    command: ["go", "run", ".", "../data/corpus.tsv", "goroutine 并发"]
+  rust:
+    image: rust:1.83-slim
+    volumes: [".:/lab"]
+    working_dir: /lab/rust
+    command: ["cargo", "run", "--release", "--", "../data/corpus.tsv", "静态类型前端"]

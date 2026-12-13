@@ -17,7 +17,7 @@ app = FastAPI(
 )
 
 memory = ConversationMemory(settings.database_path)
-knowledge_base = KnowledgeBase()
+knowledge_base = KnowledgeBase(database_path=settings.database_path)
 try:
     model_router = build_model_router(settings)
 except ValueError as exc:

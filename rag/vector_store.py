@@ -1,7 +1,9 @@
 import math
 import re
+import sqlite3
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
 
 
@@ -26,25 +28,138 @@ class Chunk:
 
 
 class TfidfStore:
-    """Small in-memory TF-IDF baseline. Data is lost when the process restarts."""
+    """Small TF-IDF baseline with optional SQLite persistence.
 
-    def __init__(self):
+    Without ``database_path`` the store remains purely in memory, preserving
+    the lightweight behavior used by isolated tests and experiments. With a
+    path, chunks are stored in the same SQLite database as conversation
+    memory and restored in ID order whenever the store is rebuilt.
+    """
+
+    def __init__(self, database_path: str | Path | None = None):
+        if isinstance(database_path, str):
+            database_path = database_path.strip()
+            if not database_path:
+                raise ValueError("database_path 不能为空")
+        self.database_path = (
+            str(database_path).strip() if database_path is not None else None
+        )
+        if self.database_path == "":
+            raise ValueError("database_path 不能为空")
         self.chunks: list[Chunk] = []
         self._next_id = 1
         self._lock = Lock()
+        self._memory_connection: sqlite3.Connection | None = None
 
-    def add(self, title: str, text: str) -> int:
+        if self.database_path is not None:
+            if self.database_path != ":memory:":
+                Path(self.database_path).parent.mkdir(
+                    parents=True, exist_ok=True
+                )
+            with self._connect() as conn:
+                conn.execute(
+                    """CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        title TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )"""
+                )
+                self.chunks = self._load_chunks(conn)
+            if self.chunks:
+                self._next_id = self.chunks[-1].chunk_id + 1
+
+    def _connect(self) -> sqlite3.Connection:
+        if self.database_path is None:
+            raise RuntimeError("内存模式没有 SQLite 连接")
+        if self.database_path == ":memory:":
+            # Each new connection would see a different empty database, so
+            # keep one connection for the lifetime of this store instance.
+            if self._memory_connection is None:
+                self._memory_connection = sqlite3.connect(
+                    self.database_path,
+                    timeout=30,
+                    check_same_thread=False,
+                )
+            return self._memory_connection
+        return sqlite3.connect(
+            self.database_path,
+            timeout=30,
+            check_same_thread=False,
+        )
+
+    @staticmethod
+    def _load_chunks(conn: sqlite3.Connection) -> list[Chunk]:
+        rows = conn.execute(
+            "SELECT id, title, text FROM knowledge_chunks ORDER BY id"
+        ).fetchall()
+        return [
+            Chunk(chunk_id=row[0], title=row[1], text=row[2]) for row in rows
+        ]
+
+    def _refresh_locked(self) -> None:
+        """Reload persisted chunks while ``self._lock`` is held."""
+
+        if self.database_path is None:
+            return
+        with self._connect() as conn:
+            self.chunks = self._load_chunks(conn)
+        if self.chunks:
+            self._next_id = max(
+                self._next_id, self.chunks[-1].chunk_id + 1
+            )
+
+    @staticmethod
+    def _validate_chunk(title: str, text: str) -> tuple[str, str]:
         title = title.strip()
         text = text.strip()
         if not title:
             raise ValueError("文档标题不能为空")
         if not text:
             raise ValueError("文档内容不能为空")
+        return title, text
+
+    def add(self, title: str, text: str) -> int:
+        return self.add_many([(title, text)])[0]
+
+    def add_many(self, chunks: list[tuple[str, str]]) -> list[int]:
+        """Add chunks atomically and return their stable IDs.
+
+        Validation happens before any write. In persistent mode all inserts
+        share one SQLite transaction, so a document split into several
+        chunks cannot leave a partial document behind if a later insert
+        fails.
+        """
+
+        validated = [
+            self._validate_chunk(title, text) for title, text in chunks
+        ]
+        if not validated:
+            return []
+
         with self._lock:
-            chunk = Chunk(self._next_id, title, text)
-            self._next_id += 1
-            self.chunks.append(chunk)
-            return chunk.chunk_id
+            if self.database_path is None:
+                added = []
+                for title, text in validated:
+                    chunk = Chunk(self._next_id, title, text)
+                    self._next_id += 1
+                    added.append(chunk)
+                self.chunks.extend(added)
+                return [chunk.chunk_id for chunk in added]
+
+            added_ids: list[int] = []
+            with self._connect() as conn:
+                for title, text in validated:
+                    cursor = conn.execute(
+                        "INSERT INTO knowledge_chunks(title, text) VALUES (?, ?)",
+                        (title, text),
+                    )
+                    added_ids.append(cursor.lastrowid)
+
+            # Refresh after the transaction commits so the in-memory view
+            # also includes chunks written by another store instance.
+            self._refresh_locked()
+            return added_ids
 
     def search(self, query: str, top_k: int = 3) -> list[dict]:
         if not 1 <= top_k <= 100:
@@ -54,6 +169,7 @@ class TfidfStore:
             return []
 
         with self._lock:
+            self._refresh_locked()
             chunks = list(self.chunks)
         if not chunks:
             return []

@@ -1,10 +1,12 @@
 import asyncio
 import time
 import uuid
+from contextlib import nullcontext
 
 from agents import audit
 from agents.planner import PlanStep, StepKind, StepStatus, make_plan, validate_plan
 from agents.tools import ToolRegistry
+from core.budget import BudgetExceededError
 
 
 class AgentTimeoutError(TimeoutError):
@@ -26,6 +28,13 @@ class AgentExecutor:
     waiting and the step is marked ``timed_out``, but the thread may
     finish in the background. The allowlisted tools are bounded and
     side-effect free, so this is safe for the current tool set.
+
+    The whole run shares one per-run model-call budget (see
+    core/budget.py): the guard is taken from the model router unless
+    explicitly overridden, so every model step in the run counts
+    toward the same run limits. A budget rejection/abort fails the
+    step, emits a redacted ``budget_exceeded`` audit event, and
+    propagates as :class:`BudgetExceededError` (HTTP 429).
     """
 
     def __init__(
@@ -34,9 +43,15 @@ class AgentExecutor:
         model_router,
         tool_timeout_seconds: float = 10.0,
         model_timeout_seconds: float = 60.0,
+        budget_guard=None,
     ):
         self.tools = tools
         self.model_router = model_router
+        self.budget_guard = (
+            budget_guard
+            if budget_guard is not None
+            else getattr(model_router, "budget_guard", None)
+        )
         self.tool_timeout_seconds = _check_timeout(
             "AGENT_TOOL_TIMEOUT_SECONDS", tool_timeout_seconds
         )
@@ -69,8 +84,14 @@ class AgentExecutor:
             **audit.summarize_argument(task),
         )
         result = None
-        for step in plan.steps:
-            result = await self._run_step(run_id, step)
+        run_scope = (
+            self.budget_guard.run_scope()
+            if self.budget_guard is not None
+            else nullcontext()
+        )
+        with run_scope:
+            for step in plan.steps:
+                result = await self._run_step(run_id, step)
         audit.emit("run_completed", run_id=run_id, step_count=len(plan.steps))
         return {
             "task": task,
@@ -125,6 +146,26 @@ class AgentExecutor:
                 duration_ms=round(step.duration_ms, 3),
             )
             raise AgentTimeoutError(step.error) from exc
+        except BudgetExceededError as exc:
+            step.status = StepStatus.FAILED
+            step.duration_ms = (time.perf_counter() - started) * 1000
+            # Budget messages carry amounts only (no prompt/response
+            # text or secrets), so they are safe to audit verbatim.
+            step.error = str(exc)
+            audit.emit(
+                "budget_exceeded",
+                run_id=run_id,
+                step_id=step.step_id,
+                kind=step.kind.value,
+                tool=step.tool_name,
+                code=exc.code,
+                scope=exc.scope,
+                resource=exc.resource,
+                limit=exc.limit,
+                used=exc.used,
+                duration_ms=round(step.duration_ms, 3),
+            )
+            raise
         except Exception as exc:
             step.status = StepStatus.FAILED
             step.duration_ms = (time.perf_counter() - started) * 1000

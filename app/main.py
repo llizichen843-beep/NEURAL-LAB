@@ -35,6 +35,9 @@ except ValueError as exc:
     # Fail clearly during startup rather than silently pretending a real model is active.
     raise RuntimeError(f"模型配置错误：{exc}") from exc
 
+app.state.model_router = model_router
+app.state.usage_recorder = model_router.usage_recorder
+
 tool_registry = ToolRegistry(knowledge_base)
 agent = AgentExecutor(
     tool_registry,
@@ -141,6 +144,17 @@ async def run_agent(request: AgentRequest):
             status_code=502,
             detail=f"模型服务调用失败：{type(exc).__name__}",
         ) from exc
+
+
+@app.get("/usage")
+async def usage():
+    """Provider call latency/token/cost summary (see core/usage.py).
+
+    Content-free aggregates only: no prompt/response text, no keys.
+    Cost fields are null/unknown unless LLM_PRICING_JSON configured
+    real prices and the provider reported token counts.
+    """
+    return model_router.usage_summary()
 
 
 @app.get("/tools")

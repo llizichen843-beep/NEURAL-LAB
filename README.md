@@ -14,6 +14,7 @@
 - **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
 - **API**：FastAPI + 自动生成 OpenAPI 文档；可选 API Key 认证与按客户端 IP 的限流（见第 3 节）。
 - **调用记录**：每次模型调用（`/chat` 与 Agent 模型步）记录 provider、模型、耗时与服务商上报的 token 用量，`GET /usage` 按 provider/模型汇总；成本仅在配置了真实价格表（`LLM_PRICING_JSON`）时估算，否则明确标为未知，绝不编造价格。记录只含长度与计数，不含 prompt/响应原文或密钥。
+- **调用预算**：可为单次运行（一次 Agent 运行的全部模型步，或一次 `/chat`）与可配置固定窗口分别设置调用次数 / token / 成本上限，超限返回可区分的 `429`（`detail.code="budget_exceeded"`）；用量未知时默认 fail-closed，绝不把未知当作零成本计入预算（见「调用预算」一节）。
 - **测试**：pytest 单元测试。
 
 ## 项目结构
@@ -29,6 +30,7 @@ NEURAL-LAB/
 │   ├── llm_engine.py
 │   ├── model_router.py
 │   ├── usage.py
+│   ├── budget.py
 │   └── memory.py
 ├── rag/
 │   ├── chunking.py
@@ -187,6 +189,64 @@ LLM_PRICING_JSON={"openai_compatible/gpt-4o-mini": {"input_per_1k_tokens": 0.000
 （仅上报 total 无法诚实拆分输入/输出价，仍标未知）；价格 JSON 写错会在启动时
 明确报错，而不是悄悄算错。
 
+### 调用预算
+
+在调用记录之上可设置模型调用预算（`core/budget.py`），两个作用域、
+三类资源，全部为可选（`0` 表示不限，默认全部不限、行为不变）：
+
+```env
+# 单次运行：一次 Agent 运行的全部模型步共享，或一次 /chat
+BUDGET_RUN_MAX_CALLS=0
+BUDGET_RUN_MAX_TOKENS=0
+BUDGET_RUN_MAX_COST=0
+# 固定窗口：窗口内全部模型调用（进程内计数，重启清零，单实例适用）
+BUDGET_WINDOW_SECONDS=3600
+BUDGET_WINDOW_MAX_CALLS=0
+BUDGET_WINDOW_MAX_TOKENS=0
+BUDGET_WINDOW_MAX_COST=0
+# 成本上限的币种；留空则从 LLM_PRICING_JSON 推导（价格表只有一种
+# 币种时）。价格表含多种币种又设置了成本上限时，启动会明确报错，
+# 必须用 BUDGET_CURRENCY 指定币种；其他币种的成本对预算按未知处理，
+# 不会跨币种直接相加。
+BUDGET_CURRENCY=
+BUDGET_UNKNOWN_TOKEN_POLICY=reject
+BUDGET_UNKNOWN_COST_POLICY=reject
+```
+
+执行语义（token/成本只能在服务商响应后才知道，因此在调用边界执行）：
+
+- **次数**在联系服务商之前预留：超限的调用根本不会发给服务商，
+  也不记入 `GET /usage` 的服务商调用统计，只计入预算的
+  `rejected_calls`。
+- **token/成本**调用前先查累计是否已达上限（已达则拒绝），调用后
+  按服务商上报用量结算；结算后超过上限则中止该调用、丢弃结果并
+  返回超限错误（该调用真实发生过，仍记入用量统计）。上限为包含
+  边界：恰好等于上限允许，下一次调用被拒绝。单次大调用或并发
+  调用同时结算可能使累计超出上限至多一次调用的用量，守卫无法
+  中断 已发出的服务商请求。
+- **未知用量不假装计入**：设置了 token 上限但服务商未上报用量，
+  或设置了成本上限但成本算不出（未配置价格、未上报 token 明细、
+  币种不一致）时，该调用仍计入次数上限，并在预算状态中计入
+  `unknown_token_calls` / `unknown_cost_calls`。处理方式由
+  `BUDGET_UNKNOWN_TOKEN_POLICY` / `BUDGET_UNKNOWN_COST_POLICY`
+  明确配置：`reject`（默认）fail-closed——未配置价格这种可提前
+  知道的情形在调用前就拒绝，其余在调用后中止；`allow` 则放行，
+  此时上限只约束**已知**部分，不是实际支出的硬上限。Mock 模式
+  不上报 token，因此给 Mock 设置 token/成本上限且保持 `reject`
+  会拒绝所有模型调用，这是预期行为而非故障。
+- 服务商调用失败/超时同样计入次数，其 token/成本按未知计数
+  （失败调用上游仍可能计费），原始错误照常返回，不被预算错误掩盖。
+- 超限返回 `429`，与限流的 `429` 可区分：响应体为
+  `{"detail": {"code": "budget_exceeded", "scope": "run|window",
+  "resource": "calls|tokens|cost|unknown_tokens|unknown_cost",
+  "limit": ..., "used": ..., "message": ...}}`，窗口超限另带
+  `Retry-After` 头。非法预算配置（负数、非有限成本、未知策略值、
+  窗口秒数非正等）在启动时明确报错。
+- 审计事件写 logger `neural_lab.budget.audit`（Agent 内另有
+  `budget_exceeded` 事件），单行 JSON，只含作用域、资源、限额、
+  已用量、provider/模型与 prompt 长度，不含 prompt/响应原文或密钥。
+  当前限额与窗口用量（含未知计数）见 `GET /usage` 的 `budget` 段。
+
 ### Agent
 
 ```bash
@@ -256,7 +316,7 @@ pytest -q
 
 1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
 2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
-3. 为 Agent 增加结构化计划、超时、调用预算和审计日志。
+3. Agent 结构化计划、超时、审计日志与调用预算（单次运行 + 固定窗口的次数/token/成本上限）已完成；后续可做多步规划与预算的持久化/多实例共享。
 4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；后续可增加流式输出与多用户认证。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
 6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；后续可做持久化与按会话/用户维度汇总。

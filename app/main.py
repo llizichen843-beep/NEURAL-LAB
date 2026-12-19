@@ -5,6 +5,7 @@ from app.schemas import (
     AgentRequest, ChatRequest, ChatResponse, DocumentRequest,
     EvaluateRequest, RetrieveRequest
 )
+from core.budget import BudgetExceededError
 from core.memory import ConversationMemory
 from core.model_router import build_model_router
 from rag.retriever import KnowledgeBase
@@ -37,6 +38,22 @@ except ValueError as exc:
 
 app.state.model_router = model_router
 app.state.usage_recorder = model_router.usage_recorder
+app.state.budget_guard = model_router.budget_guard
+
+
+def _budget_http_error(exc: BudgetExceededError) -> HTTPException:
+    """429 with a structured, distinguishable budget detail.
+
+    Distinct from the per-IP rate-limit 429 (plain string detail):
+    budget errors carry ``code="budget_exceeded"`` plus scope and
+    resource, and window-scope errors carry ``Retry-After``.
+    """
+    headers = {}
+    if exc.retry_after_seconds is not None:
+        headers["Retry-After"] = str(exc.retry_after_seconds)
+    return HTTPException(
+        status_code=429, detail=exc.to_detail(), headers=headers
+    )
 
 tool_registry = ToolRegistry(knowledge_base)
 agent = AgentExecutor(
@@ -72,6 +89,8 @@ async def chat(request: ChatRequest):
             prompt,
             system="你是 NEURAL-LAB 的 AI 研究助理。回答准确、清楚；不知道时明确说明。",
         )
+    except BudgetExceededError as exc:
+        raise _budget_http_error(exc) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"模型服务调用失败：{type(exc).__name__}") from exc
     # Persist the pair only after a successful response, so a failed request
@@ -135,6 +154,8 @@ async def retrieve(request: RetrieveRequest):
 async def run_agent(request: AgentRequest):
     try:
         return await agent.run(request.task)
+    except BudgetExceededError as exc:
+        raise _budget_http_error(exc) from exc
     except AgentTimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except (ValueError, SyntaxError, ZeroDivisionError, OverflowError) as exc:
@@ -152,7 +173,9 @@ async def usage():
 
     Content-free aggregates only: no prompt/response text, no keys.
     Cost fields are null/unknown unless LLM_PRICING_JSON configured
-    real prices and the provider reported token counts.
+    real prices and the provider reported token counts. The
+    ``budget`` section reports configured per-run/window limits and
+    current window usage, including unknown token/cost call counts.
     """
     return model_router.usage_summary()
 

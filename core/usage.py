@@ -160,6 +160,10 @@ class PriceTable:
         """Exact ``provider/model`` entry wins over a bare ``model`` one."""
         return self._prices.get(f"{provider}/{model}") or self._prices.get(model)
 
+    def currencies(self) -> set[str]:
+        """Currencies present in the table (for budget denomination)."""
+        return {price.currency for price in self._prices.values()}
+
     def __bool__(self) -> bool:
         return bool(self._prices)
 

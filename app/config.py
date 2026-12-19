@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,6 +38,39 @@ class Settings(BaseSettings):
     llm_pricing_json: str = ""
     # Bounded in-memory usage records kept for GET /usage.
     usage_max_records: int = Field(default=1000, ge=1, le=100_000)
+    # Model-call budget guard (see core/budget.py). Every limit is
+    # opt-in: 0 (the default) means unlimited. BUDGET_RUN_* caps one
+    # agent run (all model steps) or one /chat call; BUDGET_WINDOW_*
+    # caps all model calls in a fixed window. Exceeding a limit
+    # rejects/aborts the call with 429 {"detail": {"code":
+    # "budget_exceeded", ...}}. Token/cost usage is only known after
+    # the provider responds, so enforcement is at call boundaries.
+    budget_run_max_calls: int = Field(default=0, ge=0, le=1_000_000)
+    budget_run_max_tokens: int = Field(default=0, ge=0, le=10**12)
+    budget_run_max_cost: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False
+    )
+    budget_window_seconds: float = Field(
+        default=3600.0, gt=0, le=2_592_000, allow_inf_nan=False
+    )
+    budget_window_max_calls: int = Field(default=0, ge=0, le=1_000_000)
+    budget_window_max_tokens: int = Field(default=0, ge=0, le=10**12)
+    budget_window_max_cost: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False
+    )
+    # Currency the cost limits are denominated in. Empty means: derive
+    # it from LLM_PRICING_JSON when that table uses exactly one
+    # currency; with several currencies and a cost limit set, startup
+    # fails until BUDGET_CURRENCY disambiguates. Costs in other
+    # currencies count as unknown for budget purposes.
+    budget_currency: str = ""
+    # What to do when usage cannot be known (provider reported no
+    # tokens, or cost cannot be computed). "reject" (default) fails
+    # closed; "allow" lets the call through and the limit then bounds
+    # only the known portion -- unknown usage is never counted as
+    # zero-cost coverage. Only relevant when the matching limit is set.
+    budget_unknown_token_policy: Literal["allow", "reject"] = "reject"
+    budget_unknown_cost_policy: Literal["allow", "reject"] = "reject"
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -76,6 +110,20 @@ class Settings(BaseSettings):
     @classmethod
     def _strip_api_key(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("budget_currency", mode="before")
+    @classmethod
+    def _strip_budget_currency(cls, value):
+        # Blank means "derive from the price table" (see above).
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator(
+        "budget_unknown_token_policy", "budget_unknown_cost_policy",
+        mode="before",
+    )
+    @classmethod
+    def _normalize_budget_policy(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 @lru_cache

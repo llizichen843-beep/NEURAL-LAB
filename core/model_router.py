@@ -1,5 +1,6 @@
 import time
 
+from core.budget import BudgetGuard, BudgetLimits
 from core.llm_engine import LLMProvider, MockProvider, OpenAICompatibleProvider
 from core.usage import PriceTable, UsageRecorder
 
@@ -8,22 +9,46 @@ class ModelRouter:
     """Route generation to the configured provider and record usage.
 
     All model calls in the app (``/chat`` and the agent model step)
-    go through :meth:`generate`, so timing and recording live here
-    exactly once. Records hold lengths and provider-reported token
-    counts only -- never prompt/response text or credentials -- and a
-    failed or timed-out call is recorded (by error type) before the
-    exception propagates unchanged.
+    go through :meth:`generate`, so timing, recording and budget
+    enforcement live here exactly once. Records hold lengths and
+    provider-reported token counts only -- never prompt/response
+    text or credentials -- and a failed or timed-out call is recorded
+    (by error type) before the exception propagates unchanged.
+
+    The budget guard (core/budget.py) reserves the call before the
+    provider is contacted and settles token/cost usage afterwards;
+    a budget-rejected call never reaches the provider and is not
+    recorded as a provider call, while a call aborted after settling
+    over a token/cost limit *is* recorded (it really happened) and
+    its result is discarded.
     """
 
     def __init__(
         self,
         provider: LLMProvider,
         usage_recorder: UsageRecorder | None = None,
+        budget_guard: BudgetGuard | None = None,
     ):
         self.provider = provider
         self.usage_recorder = usage_recorder or UsageRecorder()
+        if budget_guard is None:
+            budget_guard = BudgetGuard(
+                price_table=self.usage_recorder.price_table
+            )
+        self.budget_guard = budget_guard
 
     async def generate(self, prompt: str, system: str | None = None) -> str:
+        # Inside an agent run this reuses the run's budget; a bare
+        # call gets a fresh single-call run scope.
+        with self.budget_guard.run_scope():
+            return await self._generate(prompt, system=system)
+
+    async def _generate(self, prompt: str, system: str | None = None) -> str:
+        self.budget_guard.begin_call(
+            provider=self.provider.name,
+            model=self.provider.model,
+            prompt_chars=len(prompt),
+        )
         started = time.perf_counter()
         try:
             result = await self.provider.generate_detailed(
@@ -38,8 +63,9 @@ class ModelRouter:
                 error_type=type(exc).__name__,
                 prompt_chars=len(prompt),
             )
+            self.budget_guard.settle_failed_call()
             raise
-        self.usage_recorder.record(
+        record = self.usage_recorder.record(
             provider=self.provider.name,
             model=self.provider.model,
             duration_ms=(time.perf_counter() - started) * 1000,
@@ -48,10 +74,22 @@ class ModelRouter:
             response_chars=len(result.text),
             usage=result.usage,
         )
+        # Raises BudgetExceededError if this call pushed a scope over
+        # its token/cost limit (or usage is unknown under "reject").
+        self.budget_guard.settle_call(
+            provider=self.provider.name,
+            model=self.provider.model,
+            prompt_chars=len(prompt),
+            usage=result.usage,
+            estimated_cost=record.estimated_cost,
+            cost_currency=record.cost_currency,
+        )
         return result.text
 
     def usage_summary(self) -> dict:
-        return self.usage_recorder.summary()
+        summary = self.usage_recorder.summary()
+        summary["budget"] = self.budget_guard.status()
+        return summary
 
 
 def build_model_router(settings) -> ModelRouter:
@@ -74,4 +112,54 @@ def build_model_router(settings) -> ModelRouter:
         price_table=price_table,
         max_records=settings.usage_max_records,
     )
-    return ModelRouter(provider, usage_recorder=recorder)
+    return ModelRouter(
+        provider,
+        usage_recorder=recorder,
+        budget_guard=_build_budget_guard(settings, price_table),
+    )
+
+
+def _limit_or_none(value):
+    """Config convention: 0 means the limit is not configured."""
+    return value if value else None
+
+
+def _build_budget_guard(settings, price_table: PriceTable) -> BudgetGuard:
+    run_limits = BudgetLimits(
+        max_calls=_limit_or_none(settings.budget_run_max_calls),
+        max_tokens=_limit_or_none(settings.budget_run_max_tokens),
+        max_cost=_limit_or_none(settings.budget_run_max_cost),
+    )
+    window_limits = BudgetLimits(
+        max_calls=_limit_or_none(settings.budget_window_max_calls),
+        max_tokens=_limit_or_none(settings.budget_window_max_tokens),
+        max_cost=_limit_or_none(settings.budget_window_max_cost),
+    )
+    cost_currency = settings.budget_currency or None
+    if (
+        cost_currency is None
+        and (run_limits.max_cost is not None or window_limits.max_cost is not None)
+    ):
+        currencies = price_table.currencies()
+        if len(currencies) == 1:
+            cost_currency = next(iter(currencies))
+        elif len(currencies) > 1:
+            # Summing costs across currencies into one budget would be
+            # meaningless; fail at startup until the operator picks
+            # the denomination explicitly.
+            raise ValueError(
+                "LLM_PRICING_JSON 含多种币种 "
+                f"({', '.join(sorted(currencies))}) 且设置了成本预算，"
+                "请设置 BUDGET_CURRENCY 指定预算币种"
+            )
+        # No prices configured: currency stays unknown and every cost
+        # is unknown, governed by BUDGET_UNKNOWN_COST_POLICY.
+    return BudgetGuard(
+        run_limits=run_limits,
+        window_limits=window_limits,
+        window_seconds=settings.budget_window_seconds,
+        unknown_token_policy=settings.budget_unknown_token_policy,
+        unknown_cost_policy=settings.budget_unknown_cost_policy,
+        cost_currency=cost_currency,
+        price_table=price_table,
+    )

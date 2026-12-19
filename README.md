@@ -31,6 +31,7 @@ NEURAL-LAB/
 │   ├── model_router.py
 │   ├── usage.py
 │   ├── budget.py
+│   ├── db.py
 │   └── memory.py
 ├── rag/
 │   ├── chunking.py
@@ -173,9 +174,13 @@ curl http://127.0.0.1:8000/usage
 成败与服务商上报的 token 用量（prompt/completion/total）；服务商未上报时记为未知，
 不做本地估算（Mock 模式恒为未知）。汇总按 provider/模型给出调用次数、成功/失败、
 总/平均耗时、token 合计（含未上报次数）与成本。记录只保存 prompt/响应的字符长度
-与失败的异常类型，不保存原文或密钥。记录保存在进程内有界缓冲
-（`USAGE_MAX_RECORDS`，默认 1000 条），重启清零，不是计费账本；多实例部署需另接
-共享存储。
+与失败的异常类型，不保存原文或密钥。记录持久化在 `DATABASE_PATH` 指向的
+SQLite 数据库（与对话记忆、知识 chunks 同一文件），重启后恢复；保留有界
+（`USAGE_MAX_RECORDS`，默认 1000 条，超限时清理最旧记录，调小上限会在启动时
+清理），不是计费账本。未知 token/成本以 NULL 存储，恢复后仍是未知，不会变成
+零。共享同一数据库文件的多个实例能看到彼此的记录（汇总时从库中重读保留
+尾部，写入+清理在单个 `BEGIN IMMEDIATE` 事务内完成，WAL 模式）；不同数据库
+文件之间不共享。`GET /usage` 顶层 `persistent` 字段标明是否落库。
 
 成本估算默认关闭：未配置价格时 `known_cost_total` 为 `null`、
 `cost_unknown_calls` 计入未知次数，系统不会编造价格。需要估算时在 `.env` 配置
@@ -199,7 +204,7 @@ LLM_PRICING_JSON={"openai_compatible/gpt-4o-mini": {"input_per_1k_tokens": 0.000
 BUDGET_RUN_MAX_CALLS=0
 BUDGET_RUN_MAX_TOKENS=0
 BUDGET_RUN_MAX_COST=0
-# 固定窗口：窗口内全部模型调用（进程内计数，重启清零，单实例适用）
+# 固定窗口：窗口内全部模型调用（状态持久化在 DATABASE_PATH，重启不重置）
 BUDGET_WINDOW_SECONDS=3600
 BUDGET_WINDOW_MAX_CALLS=0
 BUDGET_WINDOW_MAX_TOKENS=0
@@ -246,6 +251,17 @@ BUDGET_UNKNOWN_COST_POLICY=reject
   `budget_exceeded` 事件），单行 JSON，只含作用域、资源、限额、
   已用量、provider/模型与 prompt 长度，不含 prompt/响应原文或密钥。
   当前限额与窗口用量（含未知计数）见 `GET /usage` 的 `budget` 段。
+- **窗口状态持久化**：窗口起始时间、次数/token/已知成本计数、未知计数与
+  `rejected_calls` 存入 `DATABASE_PATH` 的 SQLite（单行表），重启后恢复，
+  窗口在停机期间到期则启动时滚动清零；单次运行作用域是瞬态的，不持久化。
+  持久化模式下窗口按墙钟锚定（墙钟回拨只会延长窗口、不会提前重置），重启
+  时改 `BUDGET_WINDOW_SECONDS` 会按新长度对已存起始时间判定到期。共享同一
+  数据库文件的实例共享同一窗口：每次预留/结算/查询都在
+  `BEGIN IMMEDIATE` 事务内重读并写回状态（WAL + 30 秒 busy timeout），
+  次数预留的检查与自增对其他实例/进程原子，不会并发超限；不同数据库
+  文件（或 `:memory:`）不共享，这不是分布式预算服务。落库失败会明确报错
+  而不是静默放行（预留无法持久化时调用不会发给服务商）。`budget.persistent`
+  标明是否落库。旧数据库升级只是新增两张表，不动已有记忆/知识数据。
 
 ### Agent
 
@@ -316,10 +332,10 @@ pytest -q
 
 1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
 2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
-3. Agent 结构化计划、超时、审计日志与调用预算（单次运行 + 固定窗口的次数/token/成本上限）已完成；后续可做多步规划与预算的持久化/多实例共享。
+3. Agent 结构化计划、超时、审计日志与调用预算（单次运行 + 固定窗口的次数/token/成本上限）已完成；预算窗口已持久化到 SQLite 且同库多实例共享；后续可做多步规划。
 4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；后续可增加流式输出与多用户认证。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
-6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；后续可做持久化与按会话/用户维度汇总。
+6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；记录已持久化到 SQLite（有界保留）；后续可做按会话/用户维度汇总。
 
 ## License
 

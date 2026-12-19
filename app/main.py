@@ -176,6 +176,8 @@ async def usage():
     real prices and the provider reported token counts. The
     ``budget`` section reports configured per-run/window limits and
     current window usage, including unknown token/cost call counts.
+    Records and window state persist in ``DATABASE_PATH`` across
+    restarts (``persistent`` flags say so explicitly).
     """
     return model_router.usage_summary()
 

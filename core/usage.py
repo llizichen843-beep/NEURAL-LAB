@@ -13,9 +13,22 @@ as character lengths only, failures as the exception type only, so no
 API key, prompt, or response text can leak into usage data (the same
 redaction stance as ``agents/audit.py``).
 
-Storage is an in-process bounded ring buffer, appropriate for a single
-instance (like the rate limiter in ``app/security.py``); it resets on
-restart and is not a billing ledger.
+With ``database_path`` (the app passes ``DATABASE_PATH``, shared with
+conversation memory and the knowledge base) records are persisted to
+SQLite and restored on restart; without it the store is the original
+in-process bounded ring buffer and resets on restart. Either way
+retention is bounded by ``max_records``: the oldest records are pruned
+on write (and on startup, if the bound was lowered). It is still not
+a billing ledger -- pruned history is gone.
+
+Instances sharing one database file see each other's records:
+``records()``/``summary()`` reload the retained tail from SQLite, and
+insert+prune runs in one ``BEGIN IMMEDIATE`` transaction (WAL mode,
+see ``core/db.py``) so concurrent writers serialize. Instances
+sharing a file should use the same ``max_records``: a smaller bound
+prunes shared history for everyone. ``reset()``
+clears the shared table for every instance. A failed SQLite write
+propagates instead of silently dropping the record.
 """
 
 from __future__ import annotations
@@ -26,6 +39,9 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
+
+from core.db import SqliteDatabase, normalize_database_path
 
 
 @dataclass(frozen=True)
@@ -187,13 +203,56 @@ class ModelCallRecord:
     recorded_at: float
 
 
+_USAGE_TABLE = """
+CREATE TABLE IF NOT EXISTS usage_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    duration_ms REAL NOT NULL CHECK (duration_ms >= 0),
+    success INTEGER NOT NULL CHECK (success IN (0, 1)),
+    error_type TEXT,
+    prompt_chars INTEGER NOT NULL CHECK (prompt_chars >= 0),
+    response_chars INTEGER CHECK (response_chars IS NULL OR response_chars >= 0),
+    has_token_usage INTEGER NOT NULL CHECK (has_token_usage IN (0, 1)),
+    prompt_tokens INTEGER CHECK (prompt_tokens IS NULL OR prompt_tokens >= 0),
+    completion_tokens INTEGER CHECK (completion_tokens IS NULL OR completion_tokens >= 0),
+    total_tokens INTEGER CHECK (total_tokens IS NULL OR total_tokens >= 0),
+    estimated_cost REAL CHECK (estimated_cost IS NULL OR estimated_cost >= 0),
+    cost_currency TEXT,
+    recorded_at REAL NOT NULL
+)
+"""
+
+# Unknown token counts / cost stay SQL NULL, exactly as they are None
+# in memory: persistence must not turn "unknown" into zero.
+_INSERT_USAGE = """
+INSERT INTO usage_records (
+    provider, model, duration_ms, success, error_type, prompt_chars,
+    response_chars, has_token_usage, prompt_tokens, completion_tokens,
+    total_tokens, estimated_cost, cost_currency, recorded_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+_SELECT_USAGE = """
+SELECT provider, model, duration_ms, success, error_type, prompt_chars,
+       response_chars, has_token_usage, prompt_tokens, completion_tokens,
+       total_tokens, estimated_cost, cost_currency, recorded_at
+FROM usage_records ORDER BY id DESC LIMIT ?
+"""
+
+
 class UsageRecorder:
-    """Thread-safe bounded in-memory store of model call records."""
+    """Thread-safe bounded store of model call records.
+
+    In-memory only by default; pass ``database_path`` to persist to
+    SQLite (see the module docstring for the sharing/retention rules).
+    """
 
     def __init__(
         self,
         price_table: PriceTable | None = None,
         max_records: int = 1000,
+        database_path: str | Path | None = None,
     ):
         if max_records < 1:
             raise ValueError("USAGE_MAX_RECORDS 必须至少为 1")
@@ -201,6 +260,84 @@ class UsageRecorder:
         self.max_records = max_records
         self._lock = threading.Lock()
         self._records: deque[ModelCallRecord] = deque(maxlen=max_records)
+        path = normalize_database_path(database_path)
+        self._db = SqliteDatabase(path) if path is not None else None
+        if self._db is not None:
+            # CREATE TABLE IF NOT EXISTS is the migration: databases
+            # from before this feature simply gain the new table,
+            # existing memory/knowledge tables are untouched.
+            with self._db.connection(write=True) as conn:
+                conn.execute(_USAGE_TABLE)
+                self._prune_locked(conn)
+                self._records = deque(
+                    self._load_locked(conn), maxlen=max_records
+                )
+
+    @property
+    def persistent(self) -> bool:
+        return self._db is not None
+
+    def _prune_locked(self, conn) -> None:
+        """Keep only the newest ``max_records`` rows (bounded retention)."""
+        conn.execute(
+            "DELETE FROM usage_records WHERE id NOT IN "
+            "(SELECT id FROM usage_records ORDER BY id DESC LIMIT ?)",
+            (self.max_records,),
+        )
+
+    def _load_locked(self, conn) -> list[ModelCallRecord]:
+        rows = conn.execute(_SELECT_USAGE, (self.max_records,)).fetchall()
+        return [self._row_to_record(row) for row in reversed(rows)]
+
+    @staticmethod
+    def _row_to_record(row) -> ModelCallRecord:
+        (
+            provider, model, duration_ms, success, error_type,
+            prompt_chars, response_chars, has_token_usage,
+            prompt_tokens, completion_tokens, total_tokens,
+            estimated_cost, cost_currency, recorded_at,
+        ) = row
+        return ModelCallRecord(
+            provider=provider,
+            model=model,
+            duration_ms=duration_ms,
+            success=bool(success),
+            error_type=error_type,
+            prompt_chars=prompt_chars,
+            response_chars=response_chars,
+            usage=(
+                TokenUsage(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                )
+                if has_token_usage
+                else None
+            ),
+            estimated_cost=estimated_cost,
+            cost_currency=cost_currency,
+            recorded_at=recorded_at,
+        )
+
+    @staticmethod
+    def _record_params(record: ModelCallRecord) -> tuple:
+        usage = record.usage
+        return (
+            record.provider,
+            record.model,
+            record.duration_ms,
+            1 if record.success else 0,
+            record.error_type,
+            record.prompt_chars,
+            record.response_chars,
+            1 if usage is not None else 0,
+            usage.prompt_tokens if usage is not None else None,
+            usage.completion_tokens if usage is not None else None,
+            usage.total_tokens if usage is not None else None,
+            record.estimated_cost,
+            record.cost_currency,
+            record.recorded_at,
+        )
 
     def record(
         self,
@@ -230,15 +367,33 @@ class UsageRecorder:
             recorded_at=time.time(),
         )
         with self._lock:
+            if self._db is not None:
+                # Persist first: if the write fails the error
+                # propagates and the record is not half-retained.
+                with self._db.connection(write=True) as conn:
+                    conn.execute(_INSERT_USAGE, self._record_params(record))
+                    self._prune_locked(conn)
             self._records.append(record)
         return record
 
     def records(self) -> list[ModelCallRecord]:
         with self._lock:
+            if self._db is not None:
+                # Reload so records written by another instance
+                # sharing the database file are visible without a
+                # restart (and pruned/reset state is honoured).
+                with self._db.connection() as conn:
+                    self._records = deque(
+                        self._load_locked(conn), maxlen=self.max_records
+                    )
             return list(self._records)
 
     def reset(self) -> None:
+        """Clear retained records; persistent mode clears the shared table."""
         with self._lock:
+            if self._db is not None:
+                with self._db.connection(write=True) as conn:
+                    conn.execute("DELETE FROM usage_records")
             self._records.clear()
 
     def summary(self) -> dict:
@@ -253,8 +408,7 @@ class UsageRecorder:
         no call has a known cost (or when known costs span multiple
         currencies -- see ``known_cost_by_currency`` then).
         """
-        with self._lock:
-            records = list(self._records)
+        records = self.records()
         groups: dict[tuple[str, str], dict] = {}
         for record in records:
             group = groups.setdefault(
@@ -324,6 +478,7 @@ class UsageRecorder:
             "total_calls": len(records),
             "retained_records": len(records),
             "max_records": self.max_records,
+            "persistent": self.persistent,
             "pricing_configured": bool(self.price_table),
             "by_model": by_model,
         }

@@ -5,9 +5,30 @@ and estimated cost -- at two scopes:
 
 * **per run**: one agent run (all its model steps share the budget),
   or a single ``/chat`` call when no agent run is active;
-* **per window**: a configurable fixed window across all model calls
-  in this process (like the rate limiter in ``app/security.py``;
-  resets on restart, single-instance only).
+* **per window**: a configurable fixed window across all model calls.
+  With ``database_path`` (the app passes ``DATABASE_PATH``) the window
+  state -- start time, counters, unknown tallies and the rejected
+  count -- is persisted to SQLite and restored on restart, so a
+  restart does not reset the window. Without it the window is
+  in-process only and resets on restart. The per-run scope is always
+  transient: a run does not survive a restart, so there is nothing
+  meaningful to persist for it.
+
+  Instances sharing one database file share the window: every
+  begin/settle/status reloads the stored state and writes it back in
+  one ``BEGIN IMMEDIATE`` transaction (WAL mode, see ``core/db.py``),
+  so the call-count reservation check-and-increment is atomic across
+  instances/processes on that file. That is the sharing boundary --
+  separate database files (or ``:memory:``) do not share a window,
+  and this is not a distributed budget service. Instances sharing a
+  file should use the same limits/window length; each guard enforces
+  its own configured limits against the shared counters. Window expiry in
+  persistent mode is anchored to wall-clock time (``window_start`` is
+  stored as epoch seconds); if the wall clock moves backwards the
+  window simply lasts longer, it never resets early. Changing
+  ``window_seconds`` between restarts applies the new length to the
+  stored start time. A failed SQLite write propagates (fail closed:
+  a reservation that cannot be persisted never reaches the provider).
 
 Every limit is opt-in: ``None`` (config value ``0``) means unlimited,
 and with no limits configured behaviour is unchanged.
@@ -58,12 +79,30 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from core.db import SqliteDatabase, normalize_database_path
 from core.usage import PriceTable, TokenUsage
 
 logger = logging.getLogger("neural_lab.budget.audit")
 
 UNKNOWN_POLICIES = ("allow", "reject")
+
+# Single-row table (id = 1): the shared fixed-window state. Unknown
+# tallies are stored as counts, never folded into tokens/cost, so the
+# unknown-usage semantics survive a restart unchanged.
+_BUDGET_TABLE = """
+CREATE TABLE IF NOT EXISTS budget_window_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    window_start REAL NOT NULL,
+    calls INTEGER NOT NULL CHECK (calls >= 0),
+    tokens INTEGER NOT NULL CHECK (tokens >= 0),
+    known_cost REAL NOT NULL CHECK (known_cost >= 0),
+    unknown_token_calls INTEGER NOT NULL CHECK (unknown_token_calls >= 0),
+    unknown_cost_calls INTEGER NOT NULL CHECK (unknown_cost_calls >= 0),
+    rejected_calls INTEGER NOT NULL CHECK (rejected_calls >= 0)
+)
+"""
 
 
 class BudgetExceededError(RuntimeError):
@@ -239,6 +278,8 @@ class BudgetGuard:
         cost_currency: str | None = None,
         price_table: PriceTable | None = None,
         clock: Callable[[], float] = time.monotonic,
+        database_path: str | Path | None = None,
+        wall_clock: Callable[[], float] = time.time,
     ):
         if (
             isinstance(window_seconds, bool)
@@ -268,10 +309,28 @@ class BudgetGuard:
         self.cost_currency = cost_currency
         self.price_table = price_table or PriceTable()
         self._clock = clock
+        self._wall_clock = wall_clock
         self._lock = threading.Lock()
         self._window = _Usage()
-        self._window_start = clock()
         self._rejected_calls = 0
+        path = normalize_database_path(database_path)
+        self._db = SqliteDatabase(path) if path is not None else None
+        # Persistent windows are anchored to wall-clock epoch seconds
+        # so expiry survives restarts; in-memory windows keep using
+        # the monotonic clock, immune to wall-clock adjustments.
+        self._window_start = wall_clock() if self._db is not None else clock()
+        if self._db is not None:
+            # CREATE TABLE IF NOT EXISTS is the migration: older
+            # databases simply gain the table. Reloading here also
+            # rolls an already-expired stored window immediately.
+            with self._db.connection(write=True) as conn:
+                conn.execute(_BUDGET_TABLE)
+                if self._reload_locked(conn, self._wall_clock()):
+                    # Persist a possible roll of the stored window.
+                    # With no stored row, nothing is written yet: an
+                    # unconfigured guard must not anchor a window that
+                    # a later, configured start would inherit.
+                    self._save_locked(conn)
         self._current_run: contextvars.ContextVar[_RunState | None] = (
             contextvars.ContextVar("neural_lab_budget_run", default=None)
         )
@@ -279,6 +338,10 @@ class BudgetGuard:
     @property
     def configured(self) -> bool:
         return self.run_limits.configured or self.window_limits.configured
+
+    @property
+    def persistent(self) -> bool:
+        return self._db is not None
 
     # -- run scope ----------------------------------------------------
 
@@ -311,12 +374,86 @@ class BudgetGuard:
 
     def _roll_window_locked(self, now: float) -> None:
         # Boundary matches the rate limiter: exactly at expiry resets.
+        # ``now``/``_window_start`` are monotonic in in-memory mode and
+        # wall-clock epoch seconds in persistent mode. A negative
+        # elapsed (wall clock moved backwards) never rolls early.
+        # Note rejected_calls is cumulative and is *not* reset by a
+        # window roll, only by reset_window().
         if now - self._window_start >= self.window_seconds:
             self._window = _Usage()
             self._window_start = now
 
     def _retry_after_locked(self, now: float) -> int:
-        return max(1, math.ceil(self.window_seconds - (now - self._window_start)))
+        remaining = self.window_seconds - (now - self._window_start)
+        return max(1, min(math.ceil(self.window_seconds), math.ceil(remaining)))
+
+    def _reload_locked(self, conn, wall_now: float) -> bool:
+        """Load the stored window (persistent mode), rolling if expired.
+
+        Returns whether a stored row existed. With no row yet, the
+        in-memory initial state (anchored at construction) stands.
+        """
+        row = conn.execute(
+            "SELECT window_start, calls, tokens, known_cost, "
+            "unknown_token_calls, unknown_cost_calls, rejected_calls "
+            "FROM budget_window_state WHERE id = 1"
+        ).fetchone()
+        if row is not None:
+            self._window_start = row[0]
+            self._window = _Usage(
+                calls=row[1],
+                tokens=row[2],
+                known_cost=row[3],
+                unknown_token_calls=row[4],
+                unknown_cost_calls=row[5],
+            )
+            self._rejected_calls = row[6]
+        self._roll_window_locked(wall_now)
+        return row is not None
+
+    def _save_locked(self, conn) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO budget_window_state ("
+            "id, window_start, calls, tokens, known_cost, "
+            "unknown_token_calls, unknown_cost_calls, rejected_calls"
+            ") VALUES (1, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                self._window_start,
+                self._window.calls,
+                self._window.tokens,
+                self._window.known_cost,
+                self._window.unknown_token_calls,
+                self._window.unknown_cost_calls,
+                self._rejected_calls,
+            ),
+        )
+
+    @contextmanager
+    def _locked_window(self) -> Iterator[float]:
+        """Hold the lock with a current window; yield ``now``.
+
+        In persistent mode the stored state is reloaded and written
+        back inside one ``BEGIN IMMEDIATE`` transaction, making the
+        caller's check-and-mutate atomic against other instances
+        sharing the database file. If the caller raises, the
+        transaction rolls back and the in-memory copy may be stale --
+        it is reloaded on the next operation before use.
+        """
+        with self._lock:
+            if self._db is None:
+                now = self._clock()
+                self._roll_window_locked(now)
+                yield now
+            else:
+                wall_now = self._wall_clock()
+                with self._db.connection(write=True) as conn:
+                    existed = self._reload_locked(conn, wall_now)
+                    yield wall_now
+                    # Write back when there is stored state to update
+                    # or this guard actually accounts calls; a purely
+                    # observational unconfigured guard leaves no row.
+                    if existed or self.configured:
+                        self._save_locked(conn)
 
     # -- enforcement ----------------------------------------------------
 
@@ -326,9 +463,7 @@ class BudgetGuard:
             return
         run = self._run_state()
         price_known = self.price_table.lookup(provider, model) is not None
-        with self._lock:
-            now = self._clock()
-            self._roll_window_locked(now)
+        with self._locked_window() as now:
             error = self._precheck_locked(
                 run, price_known=price_known, now=now
             )
@@ -410,8 +545,7 @@ class BudgetGuard:
             or (cost_currency or "").upper() == self.cost_currency.upper()
         )
         run = self._run_state()
-        with self._lock:
-            self._roll_window_locked(self._clock())
+        with self._locked_window() as now:
             for counters in (run.usage, self._window):
                 if tokens is None:
                     counters.unknown_token_calls += 1
@@ -422,7 +556,10 @@ class BudgetGuard:
                 else:
                     counters.unknown_cost_calls += 1
             error = self._postcheck_locked(
-                run, tokens_known=tokens is not None, cost_known=cost_known
+                run,
+                tokens_known=tokens is not None,
+                cost_known=cost_known,
+                now=now,
             )
             if error is not None:
                 self._rejected_calls += 1
@@ -441,16 +578,19 @@ class BudgetGuard:
         if not self.configured:
             return
         run = self._run_state()
-        with self._lock:
-            self._roll_window_locked(self._clock())
+        with self._locked_window():
             for counters in (run.usage, self._window):
                 counters.unknown_token_calls += 1
                 counters.unknown_cost_calls += 1
 
     def _postcheck_locked(
-        self, run: _RunState, *, tokens_known: bool, cost_known: bool
+        self,
+        run: _RunState,
+        *,
+        tokens_known: bool,
+        cost_known: bool,
+        now: float,
     ) -> BudgetExceededError | None:
-        now = self._clock()
         scopes = (
             ("run", self.run_limits, run.usage, None),
             (
@@ -500,17 +640,22 @@ class BudgetGuard:
     # -- status / audit ---------------------------------------------------
 
     def status(self) -> dict:
-        """Content-free budget status for ``GET /usage``."""
-        with self._lock:
-            now = self._clock()
-            self._roll_window_locked(now)
+        """Content-free budget status for ``GET /usage``.
+
+        In persistent mode this reflects the stored window (including
+        writes by other instances sharing the database file), rolling
+        and persisting it first if it has expired.
+        """
+        with self._locked_window() as now:
             window_usage = self._window.to_dict()
-            resets_in = max(
-                0.0, self.window_seconds - (now - self._window_start)
+            resets_in = min(
+                self.window_seconds,
+                max(0.0, self.window_seconds - (now - self._window_start)),
             )
             rejected = self._rejected_calls
         return {
             "configured": self.configured,
+            "persistent": self.persistent,
             "run_limits": self.run_limits.to_dict(),
             "window_limits": self.window_limits.to_dict(),
             "window_seconds": self.window_seconds,
@@ -523,10 +668,14 @@ class BudgetGuard:
         }
 
     def reset_window(self) -> None:
-        """Clear window counters (tests/ops; run scopes are transient)."""
-        with self._lock:
+        """Clear window counters (tests/ops; run scopes are transient).
+
+        In persistent mode the cleared state is written back, so the
+        reset applies to every instance sharing the database file.
+        """
+        with self._locked_window() as now:
             self._window = _Usage()
-            self._window_start = self._clock()
+            self._window_start = now
             self._rejected_calls = 0
 
     def _emit_rejected(

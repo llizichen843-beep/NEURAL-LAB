@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     # keep AGENT_MODEL_TIMEOUT_SECONDS below LLM_TIMEOUT_SECONDS.
     agent_tool_timeout_seconds: float = Field(default=10.0, gt=0, le=300)
     agent_model_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    # Maximum steps in one agent plan (multi-step tool chain).
+    # Plans longer than this are rejected before any tool/model call;
+    # 20 is also the hard ceiling in agents/planner.py.
+    agent_max_steps: int = Field(default=20, ge=1, le=20)
     # Provider cost/latency recording (see core/usage.py). Empty
     # LLM_PRICING_JSON (the default) means no prices are known: calls
     # still record duration and provider-reported tokens, but cost

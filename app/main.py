@@ -1,13 +1,15 @@
 from fastapi import FastAPI, HTTPException
 from app.config import get_settings
 from app.schemas import (
-    AgentRequest, ChatRequest, ChatResponse, DocumentRequest, RetrieveRequest
+    AgentRequest, ChatRequest, ChatResponse, DocumentRequest,
+    EvaluateRequest, RetrieveRequest
 )
 from core.memory import ConversationMemory
 from core.model_router import build_model_router
 from rag.retriever import KnowledgeBase
 from agents.tools import ToolRegistry
 from agents.executor import AgentExecutor
+from evaluation.runner import evaluate_cases
 
 settings = get_settings()
 app = FastAPI(
@@ -128,3 +130,14 @@ async def run_agent(request: AgentRequest):
 @app.get("/tools")
 async def list_tools():
     return {"allowed_tools": tool_registry.names()}
+
+
+
+@app.post("/evaluate")
+async def evaluate(request: EvaluateRequest):
+    """Run a repeatable retrieval benchmark over caller-supplied cases."""
+    cases = [case.model_dump() for case in request.cases]
+    try:
+        return evaluate_cases(knowledge_base.search, cases, top_k=request.top_k)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

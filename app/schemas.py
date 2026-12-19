@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Optional
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -46,3 +46,20 @@ class RetrieveRequest(BaseModel):
 
 class AgentRequest(BaseModel):
     task: AgentTask
+
+
+AnswerText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+]
+
+
+class EvaluationCase(BaseModel):
+    query: SearchQuery
+    expected_titles: list[DocumentTitle] = Field(min_length=1, max_length=20)
+    prediction: Optional[AnswerText] = None
+    reference: Optional[AnswerText] = None
+
+
+class EvaluateRequest(BaseModel):
+    cases: list[EvaluationCase] = Field(min_length=1, max_length=50)
+    top_k: int = Field(default=3, ge=1, le=10)

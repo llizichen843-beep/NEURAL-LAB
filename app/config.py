@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     rate_limit_requests: int = Field(default=120, ge=1, le=100_000)
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    # Per-step agent timeouts (see agents/executor.py). A step that
+    # exceeds its budget fails the request with 504. To surface model
+    # timeouts as 504 before the provider's own HTTP timeout fires,
+    # keep AGENT_MODEL_TIMEOUT_SECONDS below LLM_TIMEOUT_SECONDS.
+    agent_tool_timeout_seconds: float = Field(default=10.0, gt=0, le=300)
+    agent_model_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
 
     model_config = SettingsConfigDict(
         env_file=".env",

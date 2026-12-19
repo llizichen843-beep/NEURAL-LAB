@@ -1,0 +1,188 @@
+import asyncio
+import json
+import logging
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
+from agents.audit import redact, summarize_argument
+from agents.executor import AgentExecutor, AgentTimeoutError
+from agents.planner import (
+    Plan,
+    PlanStep,
+    PlanValidationError,
+    StepKind,
+    make_plan,
+    validate_plan,
+)
+from agents.tools import ToolRegistry
+from app.config import Settings
+
+client = TestClient(main.app)
+
+
+class _FakeKnowledgeBase:
+    def search(self, query, top_k=3):
+        return []
+
+
+class _FakeRouter:
+    def __init__(self, answer="模型回答", delay=0.0):
+        self.answer = answer
+        self.delay = delay
+
+    async def generate(self, prompt, system=None):
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return self.answer
+
+
+def _executor(router=None, **kwargs):
+    return AgentExecutor(
+        ToolRegistry(_FakeKnowledgeBase()), router or _FakeRouter(), **kwargs
+    )
+
+
+def test_structured_plan_success_tool_step():
+    result = asyncio.run(_executor().run("计算 12 * 8"))
+    assert result["result"] == "96"
+    assert result["tool"] == "calculator"
+    (step,) = result["steps"]
+    assert step["step_id"] == "step-1"
+    assert step["kind"] == "tool"
+    assert step["tool"] == "calculator"
+    assert step["status"] == "succeeded"
+    assert step["result"] == "96"
+    assert step["error"] is None
+    assert step["duration_ms"] is not None and step["duration_ms"] >= 0
+
+
+def test_structured_plan_success_model_step():
+    result = asyncio.run(_executor(_FakeRouter("你好")).run("解释 Transformer"))
+    assert result["result"] == "你好"
+    assert result["tool"] is None
+    (step,) = result["steps"]
+    assert step["kind"] == "model"
+    assert step["status"] == "succeeded"
+
+
+def test_plan_backward_compatible_views():
+    plan = make_plan("计算12*8")
+    assert plan.tool_name == "calculator"
+    assert plan.argument == "12*8"
+    assert "计算器" in plan.explanation
+
+
+def test_validate_plan_rejects_unknown_tool():
+    plan = Plan(
+        task="x",
+        steps=[
+            PlanStep(
+                step_id="s1", kind=StepKind.TOOL, tool_name="shell", argument="ls",
+                explanation="bad",
+            )
+        ],
+    )
+    with pytest.raises(PlanValidationError):
+        validate_plan(plan, ["calculator", "knowledge_search"])
+
+
+def test_validate_plan_rejects_empty_duplicate_and_blank():
+    with pytest.raises(PlanValidationError):
+        validate_plan(Plan(task="x", steps=[]), ["calculator"])
+    dup = Plan(
+        task="x",
+        steps=[
+            PlanStep(step_id="s1", kind=StepKind.MODEL, argument="a", explanation=""),
+            PlanStep(step_id="s1", kind=StepKind.MODEL, argument="b", explanation=""),
+        ],
+    )
+    with pytest.raises(PlanValidationError):
+        validate_plan(dup, ["calculator"])
+    blank = Plan(
+        task="x",
+        steps=[PlanStep(step_id="s1", kind=StepKind.MODEL, argument="  ", explanation="")],
+    )
+    with pytest.raises(PlanValidationError):
+        validate_plan(blank, ["calculator"])
+
+
+def test_tool_timeout_raises_agent_timeout():
+    executor = _executor(tool_timeout_seconds=0.05)
+
+    def slow_run(name, argument):
+        time.sleep(0.5)
+        return "late"
+
+    executor.tools.run = slow_run
+    with pytest.raises(AgentTimeoutError):
+        asyncio.run(executor.run("计算 1 + 1"))
+
+
+def test_model_timeout_raises_agent_timeout():
+    executor = _executor(_FakeRouter(delay=0.5), model_timeout_seconds=0.05)
+    with pytest.raises(AgentTimeoutError):
+        asyncio.run(executor.run("解释 Transformer"))
+
+
+def test_executor_rejects_invalid_timeouts():
+    with pytest.raises(ValueError):
+        _executor(tool_timeout_seconds=0)
+    with pytest.raises(ValueError):
+        _executor(model_timeout_seconds=301)
+
+
+def test_redact_masks_secrets():
+    text = "api_key=sk-1234567890abcdef Bearer abcdefgh12345678 password=hunter2"
+    redacted = redact(text)
+    assert "sk-1234567890abcdef" not in redacted
+    assert "abcdefgh12345678" not in redacted
+    assert "hunter2" not in redacted
+    assert "***" in redacted
+
+
+def test_summarize_argument_truncates():
+    summary = summarize_argument("x" * 500)
+    assert len(summary["argument_preview"]) == 120
+    assert summary["argument_length"] == 500
+    assert summary["argument_truncated"] is True
+
+
+def test_audit_log_redacts_and_structures(caplog):
+    secret = "sk-1234567890abcdef"
+    with caplog.at_level(logging.INFO, logger="neural_lab.agent.audit"):
+        asyncio.run(_executor().run(f"搜索知识库 api_key={secret}"))
+    assert secret not in caplog.text
+    events = [json.loads(r.message)["event"] for r in caplog.records]
+    assert events == ["plan_created", "step_started", "step_succeeded", "run_completed"]
+
+
+def test_agent_api_returns_structured_steps():
+    response = client.post("/agent", json={"task": "计算 12 * 8"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["result"] == "96"
+    assert body["steps"][0]["status"] == "succeeded"
+
+
+def test_agent_api_model_timeout_returns_504(monkeypatch):
+    async def slow_generate(prompt, system=None):
+        await asyncio.sleep(0.5)
+        return "late"
+
+    monkeypatch.setattr(main.model_router, "generate", slow_generate)
+    monkeypatch.setattr(main.agent, "model_timeout_seconds", 0.05)
+    response = client.post("/agent", json={"task": "解释 Transformer"})
+    assert response.status_code == 504
+
+
+def test_agent_timeout_settings_validated():
+    settings = Settings()
+    assert settings.agent_tool_timeout_seconds == 10.0
+    assert settings.agent_model_timeout_seconds == 60.0
+    with pytest.raises(ValueError):
+        Settings(agent_tool_timeout_seconds=0)
+    with pytest.raises(ValueError):
+        Settings(agent_model_timeout_seconds=301)

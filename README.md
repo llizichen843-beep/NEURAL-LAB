@@ -169,6 +169,16 @@ curl -X POST http://127.0.0.1:8000/agent \
 
 Agent 当前只开放 `calculator` 和 `knowledge_search` 两个受限工具，不会执行任意系统命令。
 
+每次运行先生成结构化计划（步骤列表，含类型、工具、参数、状态、结果、错误与耗时），
+校验通过（工具在白名单内、参数非空、步骤 id 不重复等）后才逐步执行；响应在原有
+`task`/`plan`/`tool`/`result` 之外附带 `steps` 明细。每步有独立超时：工具步默认
+10 秒（`AGENT_TOOL_TIMEOUT_SECONDS`）、模型步默认 60 秒
+（`AGENT_MODEL_TIMEOUT_SECONDS`），超时返回 `504`。若希望模型超时先以 `504`
+呈现而非服务商 HTTP 错误，把 `AGENT_MODEL_TIMEOUT_SECONDS` 设得小于
+`LLM_TIMEOUT_SECONDS`。执行过程写结构化审计日志（logger
+`neural_lab.agent.audit`，单行 JSON）：参数经脱敏（掩盖 API key、Bearer token、
+`password=` 等）并截断，结果只记长度，不记录密钥或完整敏感参数。
+
 ## 4. API 认证、限流与部署
 
 ### API Key 认证（可选，部署时强烈建议开启）

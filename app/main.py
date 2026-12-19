@@ -9,7 +9,7 @@ from core.memory import ConversationMemory
 from core.model_router import build_model_router
 from rag.retriever import KnowledgeBase
 from agents.tools import ToolRegistry
-from agents.executor import AgentExecutor
+from agents.executor import AgentExecutor, AgentTimeoutError
 from evaluation.runner import evaluate_cases
 
 settings = get_settings()
@@ -36,7 +36,12 @@ except ValueError as exc:
     raise RuntimeError(f"模型配置错误：{exc}") from exc
 
 tool_registry = ToolRegistry(knowledge_base)
-agent = AgentExecutor(tool_registry, model_router)
+agent = AgentExecutor(
+    tool_registry,
+    model_router,
+    tool_timeout_seconds=settings.agent_tool_timeout_seconds,
+    model_timeout_seconds=settings.agent_model_timeout_seconds,
+)
 
 
 @app.get("/health")
@@ -127,6 +132,8 @@ async def retrieve(request: RetrieveRequest):
 async def run_agent(request: AgentRequest):
     try:
         return await agent.run(request.task)
+    except AgentTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
     except (ValueError, SyntaxError, ZeroDivisionError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

@@ -11,7 +11,7 @@
 - **对话记忆**：基于 SQLite 保存会话消息。
 - **RAG**：文档切块、TF-IDF 检索、引用来源返回；知识 chunks 与对话记忆共用 `DATABASE_PATH` 指向的 SQLite 数据库，重启后可恢复。TF-IDF 是轻量基线，不是神经向量数据库。
 - **Agent**：简单规划与工具调用；工具采用显式白名单，不执行任意 Shell 命令。
-- **评测**：基础文本指标与可重复的简单基准。
+- **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
 - **API**：FastAPI + 自动生成 OpenAPI 文档。
 - **测试**：pytest 单元测试。
 
@@ -36,7 +36,8 @@ NEURAL-LAB/
 │   ├── planner.py
 │   └── executor.py
 ├── evaluation/
-│   └── metrics.py
+│   ├── metrics.py
+│   └── runner.py
 ├── polyglot-lab/          # 五语言 BM25 一致性实验
 ├── docs/
 │   └── GITHUB_PORTFOLIO_PLAN.md
@@ -145,6 +146,16 @@ curl -X DELETE "http://127.0.0.1:8000/documents?title=Transformer%20%E7%AC%94%E8
 curl -X POST http://127.0.0.1:8000/retrieve \
   -H "Content-Type: application/json" \
   -d '{"query":"自注意力机制是什么","top_k":3}'
+```
+
+### 评测基准
+
+对固定用例集跑检索评测，返回每例与宏平均的 recall@k、MRR、hit rate；用例可附带 `prediction`/`reference` 一并计算文本指标。`expected_titles` 写文档标题即可，chunk 标题（`<标题> · <n>`）会自动映射回文档。
+
+```bash
+curl -X POST http://127.0.0.1:8000/evaluate \
+  -H "Content-Type: application/json" \
+  -d '{"top_k":3,"cases":[{"query":"自注意力机制是什么","expected_titles":["Transformer 笔记"]}]}'
 ```
 
 ### Agent

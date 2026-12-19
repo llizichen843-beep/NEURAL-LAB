@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from app.config import get_settings
+from app.security import ApiSecurityMiddleware, FixedWindowRateLimiter
 from app.schemas import (
     AgentRequest, ChatRequest, ChatResponse, DocumentRequest,
     EvaluateRequest, RetrieveRequest
@@ -16,6 +17,14 @@ app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     description="A modular learning lab for LLM, RAG, memory, and safe tool-use experiments.",
+)
+
+# Exposed on app.state so tests/ops can reset counters; the middleware
+# reads settings live on each request.
+rate_limiter = FixedWindowRateLimiter()
+app.state.rate_limiter = rate_limiter
+app.add_middleware(
+    ApiSecurityMiddleware, settings=settings, rate_limiter=rate_limiter
 )
 
 memory = ConversationMemory(settings.database_path)

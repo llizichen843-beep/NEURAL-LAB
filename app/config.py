@@ -13,6 +13,14 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    # Inbound API authentication. Empty (the default) disables auth for
+    # local development; set API_KEY to a long random secret before
+    # exposing the service. Distinct from LLM_API_KEY (outbound).
+    api_key: str = ""
+    # Per-client-IP fixed-window rate limit (see app/security.py).
+    rate_limit_enabled: bool = True
+    rate_limit_requests: int = Field(default=120, ge=1, le=100_000)
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -40,6 +48,13 @@ class Settings(BaseSettings):
             if not value:
                 raise ValueError("LLM_PROVIDER 不能为空")
         return value
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def _strip_inbound_api_key(cls, value):
+        # Blank means "auth disabled", so unlike other settings an empty
+        # value is valid here; surrounding whitespace is never significant.
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("llm_api_key", mode="before")
     @classmethod

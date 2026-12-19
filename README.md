@@ -12,7 +12,7 @@
 - **RAG**：文档切块、TF-IDF 检索、引用来源返回；知识 chunks 与对话记忆共用 `DATABASE_PATH` 指向的 SQLite 数据库，重启后可恢复。TF-IDF 是轻量基线，不是神经向量数据库。
 - **Agent**：简单规划与工具调用；工具采用显式白名单，不执行任意 Shell 命令。
 - **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
-- **API**：FastAPI + 自动生成 OpenAPI 文档。
+- **API**：FastAPI + 自动生成 OpenAPI 文档；可选 API Key 认证与按客户端 IP 的限流（见第 3 节）。
 - **测试**：pytest 单元测试。
 
 ## 项目结构
@@ -22,6 +22,7 @@ NEURAL-LAB/
 ├── app/
 │   ├── main.py
 │   ├── config.py
+│   ├── security.py
 │   └── schemas.py
 ├── core/
 │   ├── llm_engine.py
@@ -168,18 +169,57 @@ curl -X POST http://127.0.0.1:8000/agent \
 
 Agent 当前只开放 `calculator` 和 `knowledge_search` 两个受限工具，不会执行任意系统命令。
 
-## 4. 运行测试
+## 4. API 认证、限流与部署
+
+### API Key 认证（可选，部署时强烈建议开启）
+
+`API_KEY` 未设置或为空时不启用认证，保持本地开发的开箱即用；一旦设置，
+除 `GET /health` 外的所有端点（包括 `/docs` 与 `/openapi.json`）都必须
+携带该密钥，缺失或错误返回 `401`：
+
+```bash
+curl http://127.0.0.1:8000/tools -H "X-API-Key: <你的密钥>"
+# 或：-H "Authorization: Bearer <你的密钥>"
+```
+
+注意 `API_KEY`（入站，保护本服务）与 `LLM_API_KEY`（出站，调用模型
+服务商）是两个不同的密钥。密钥只通过环境变量/`.env` 注入，不要提交
+到仓库或写进镜像。
+
+### 限流
+
+按客户端直连 IP 的固定窗口限流，默认每 60 秒 120 次
+（`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` 可调，
+`RATE_LIMIT_ENABLED=false` 可关闭）。超限返回 `429` 并带
+`Retry-After` 头。`/health` 不计入限流；未认证请求同样计入，
+以抑制密钥猜测。限流状态保存在进程内，适用于单实例部署；
+多实例部署应在网关层限流或改用共享存储。`X-Forwarded-For`
+默认不采信（可伪造），反向代理后部署时请在代理层处理。
+
+### Docker 部署
+
+```bash
+docker build -t neural-lab .
+docker run --rm -p 8000:8000 -e API_KEY=<长随机密钥> neural-lab
+```
+
+镜像以非 root 用户（uid 10001）运行，内置基于 `/health` 的
+`HEALTHCHECK`，SQLite 数据写在容器内 `/app/data/`（需要持久化时
+挂载 volume 到该目录）。`.env` 已被 `.dockerignore` 排除，
+密钥只能在运行时通过环境变量传入。
+
+## 5. 运行测试
 
 ```bash
 pytest -q
 ```
 
-## 5. 下一阶段建议
+## 6. 下一阶段建议
 
 1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
 2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
 3. 为 Agent 增加结构化计划、超时、调用预算和审计日志。
-4. 增加流式输出、用户认证、速率限制和部署配置。
+4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；后续可增加流式输出与多用户认证。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
 
 ## License

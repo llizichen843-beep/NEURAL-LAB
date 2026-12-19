@@ -1,8 +1,11 @@
+import logging
 import time
 
 from core.budget import BudgetGuard, BudgetLimits
 from core.llm_engine import LLMProvider, MockProvider, OpenAICompatibleProvider
 from core.usage import PriceTable, UsageRecorder
+
+logger = logging.getLogger("neural_lab.model_router")
 
 
 class ModelRouter:
@@ -55,15 +58,24 @@ class ModelRouter:
                 prompt, system=system
             )
         except BaseException as exc:
-            self.usage_recorder.record(
-                provider=self.provider.name,
-                model=self.provider.model,
-                duration_ms=(time.perf_counter() - started) * 1000,
-                success=False,
-                error_type=type(exc).__name__,
-                prompt_chars=len(prompt),
-            )
-            self.budget_guard.settle_failed_call()
+            try:
+                self.usage_recorder.record(
+                    provider=self.provider.name,
+                    model=self.provider.model,
+                    duration_ms=(time.perf_counter() - started) * 1000,
+                    success=False,
+                    error_type=type(exc).__name__,
+                    prompt_chars=len(prompt),
+                )
+                self.budget_guard.settle_failed_call()
+            except Exception:
+                # Accounting persistence failed; log it (content-free)
+                # but never mask the provider's original error.
+                logger.exception(
+                    "failed to record failed model call provider=%s model=%s",
+                    self.provider.name,
+                    self.provider.model,
+                )
             raise
         record = self.usage_recorder.record(
             provider=self.provider.name,
@@ -108,9 +120,14 @@ def build_model_router(settings) -> ModelRouter:
     # Raises ValueError on malformed LLM_PRICING_JSON so bad pricing
     # configuration fails at startup, not as wrong costs later.
     price_table = PriceTable.from_json(settings.llm_pricing_json)
+    # Usage records and the budget window persist in the same
+    # DATABASE_PATH SQLite file as conversation memory / knowledge
+    # chunks, so both survive restarts (bounded by USAGE_MAX_RECORDS
+    # for records; the window rolls by BUDGET_WINDOW_SECONDS).
     recorder = UsageRecorder(
         price_table=price_table,
         max_records=settings.usage_max_records,
+        database_path=settings.database_path,
     )
     return ModelRouter(
         provider,
@@ -162,4 +179,5 @@ def _build_budget_guard(settings, price_table: PriceTable) -> BudgetGuard:
         unknown_cost_policy=settings.budget_unknown_cost_policy,
         cost_currency=cost_currency,
         price_table=price_table,
+        database_path=settings.database_path,
     )

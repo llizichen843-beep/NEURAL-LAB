@@ -36,12 +36,14 @@ class Settings(BaseSettings):
     # {"openai_compatible/gpt-4o-mini": {"input_per_1k_tokens": 0.00015,
     #  "output_per_1k_tokens": 0.0006, "currency": "USD"}}
     llm_pricing_json: str = ""
-    # Bounded in-memory usage records kept for GET /usage.
+    # Bounded usage records kept for GET /usage, persisted in the
+    # DATABASE_PATH SQLite file (oldest pruned beyond this bound).
     usage_max_records: int = Field(default=1000, ge=1, le=100_000)
     # Model-call budget guard (see core/budget.py). Every limit is
     # opt-in: 0 (the default) means unlimited. BUDGET_RUN_* caps one
     # agent run (all model steps) or one /chat call; BUDGET_WINDOW_*
-    # caps all model calls in a fixed window. Exceeding a limit
+    # caps all model calls in a fixed window whose state persists in
+    # DATABASE_PATH across restarts. Exceeding a limit
     # rejects/aborts the call with 429 {"detail": {"code":
     # "budget_exceeded", ...}}. Token/cost usage is only known after
     # the provider responds, so enforcement is at call boundaries.

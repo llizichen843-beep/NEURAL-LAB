@@ -10,7 +10,7 @@
 - **模型路由**：按配置选择模型提供方。
 - **对话记忆**：基于 SQLite 保存会话消息。
 - **RAG**：文档切块、TF-IDF 检索、引用来源返回；知识 chunks 与对话记忆共用 `DATABASE_PATH` 指向的 SQLite 数据库，重启后可恢复。TF-IDF 是轻量基线，不是神经向量数据库。
-- **Agent**：简单规划与工具调用；工具采用显式白名单，不执行任意 Shell 命令。
+- **Agent**：结构化计划与多步工具链（步骤依赖、中间结果传递、失败中止、步数上限）；工具采用显式白名单，不执行任意 Shell 命令。
 - **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
 - **API**：FastAPI + 自动生成 OpenAPI 文档；可选 API Key 认证与按客户端 IP 的限流（见第 3 节）。
 - **调用记录**：每次模型调用（`/chat` 与 Agent 模型步）记录 provider、模型、耗时与服务商上报的 token 用量，`GET /usage` 按 provider/模型汇总；成本仅在配置了真实价格表（`LLM_PRICING_JSON`）时估算，否则明确标为未知，绝不编造价格。记录只含长度与计数，不含 prompt/响应原文或密钥。
@@ -273,15 +273,37 @@ curl -X POST http://127.0.0.1:8000/agent \
 
 Agent 当前只开放 `calculator` 和 `knowledge_search` 两个受限工具，不会执行任意系统命令。
 
-每次运行先生成结构化计划（步骤列表，含类型、工具、参数、状态、结果、错误与耗时），
-校验通过（工具在白名单内、参数非空、步骤 id 不重复等）后才逐步执行；响应在原有
-`task`/`plan`/`tool`/`result` 之外附带 `steps` 明细。每步有独立超时：工具步默认
-10 秒（`AGENT_TOOL_TIMEOUT_SECONDS`）、模型步默认 60 秒
+每次运行先生成结构化计划（步骤列表，含类型、工具、参数、依赖、状态、结果、错误与耗时），
+校验通过（工具在白名单内、参数非空、步骤 id 不重复、依赖只指向更早的步骤等）后才逐步执行；
+响应在原有 `task`/`plan`/`tool`/`result` 之外附带 `steps` 明细（`plan`/`tool` 仍为第一步的
+说明与工具，`result` 为最后一步的结果，单步请求与响应形状不变）。
+
+多步工具链有两种写法。其一，在 `task` 中用 ` -> `（两侧带空格，或 ` → `）连接多个子任务，
+每段按原有规则规划为 `step-1`、`step-2`……，用 `{{step-N.result}}` 把前一步结果代入后一步
+参数（引用即声明依赖）：
+
+```bash
+curl -X POST http://127.0.0.1:8000/agent \
+  -H "Content-Type: application/json" \
+  -d '{"task":"计算 12 * 8 -> 计算 {{step-1.result}} + 4"}'
+# result 为 "100"；第二步 resolved_argument 为 "96 + 4"
+```
+
+其二，在请求体中显式给出 `steps`（每步含 `kind`、`argument`，可选 `step_id`、`tool`、
+`depends_on`、`explanation`；`task` 仍为计划标签）。引用了某步结果就必须在 `depends_on`
+中声明该步，未知/向前/自依赖、重复依赖与格式错误的结果引用都在执行前被拒绝（`400`）。
+
+步骤按顺序执行；任一步失败、超时或超预算即中止整次运行，后续步骤标为 `skipped` 且不执行，
+原有错误契约不变（超时 `504`、预算 `429`、校验/工具错误 `400`）。单次计划步数上限由
+`AGENT_MAX_STEPS` 配置（默认 20，硬上限 20），超限在任何工具/模型调用前拒绝。全部模型步
+共享同一次运行的调用预算，未知 token/成本仍按预算的 fail-closed 语义处理，绝不按零计入。
+
+每步有独立超时：工具步默认 10 秒（`AGENT_TOOL_TIMEOUT_SECONDS`）、模型步默认 60 秒
 （`AGENT_MODEL_TIMEOUT_SECONDS`），超时返回 `504`。若希望模型超时先以 `504`
 呈现而非服务商 HTTP 错误，把 `AGENT_MODEL_TIMEOUT_SECONDS` 设得小于
 `LLM_TIMEOUT_SECONDS`。执行过程写结构化审计日志（logger
-`neural_lab.agent.audit`，单行 JSON）：参数经脱敏（掩盖 API key、Bearer token、
-`password=` 等）并截断，结果只记长度，不记录密钥或完整敏感参数。
+`neural_lab.agent.audit`，单行 JSON）：参数（代入上一步结果后的实际参数同样处理）经脱敏并截断，
+结果只记长度，中止时另记 `run_aborted`（失败步骤与被跳过步骤 id），不记录密钥或完整敏感参数。
 
 ## 4. API 认证、限流与部署
 
@@ -332,7 +354,7 @@ pytest -q
 
 1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
 2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
-3. Agent 结构化计划、超时、审计日志与调用预算（单次运行 + 固定窗口的次数/token/成本上限）已完成；预算窗口已持久化到 SQLite 且同库多实例共享；后续可做多步规划。
+3. Agent 结构化计划、超时、审计日志、调用预算（单次运行 + 固定窗口的次数/token/成本上限）与多步规划（步骤依赖、中间结果传递、失败中止、步数上限）已完成；预算窗口已持久化到 SQLite 且同库多实例共享；后续可做并行分支或条件分支。
 4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；后续可增加流式输出与多用户认证。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
 6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；记录已持久化到 SQLite（有界保留）；后续可做按会话/用户维度汇总。

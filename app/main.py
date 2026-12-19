@@ -61,6 +61,7 @@ agent = AgentExecutor(
     model_router,
     tool_timeout_seconds=settings.agent_tool_timeout_seconds,
     model_timeout_seconds=settings.agent_model_timeout_seconds,
+    max_steps=settings.agent_max_steps,
 )
 
 
@@ -153,7 +154,12 @@ async def retrieve(request: RetrieveRequest):
 @app.post("/agent")
 async def run_agent(request: AgentRequest):
     try:
-        return await agent.run(request.task)
+        steps = (
+            [step.model_dump() for step in request.steps]
+            if request.steps is not None
+            else None
+        )
+        return await agent.run(request.task, steps=steps)
     except BudgetExceededError as exc:
         raise _budget_http_error(exc) from exc
     except AgentTimeoutError as exc:

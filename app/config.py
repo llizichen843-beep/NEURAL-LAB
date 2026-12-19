@@ -27,6 +27,16 @@ class Settings(BaseSettings):
     # keep AGENT_MODEL_TIMEOUT_SECONDS below LLM_TIMEOUT_SECONDS.
     agent_tool_timeout_seconds: float = Field(default=10.0, gt=0, le=300)
     agent_model_timeout_seconds: float = Field(default=60.0, gt=0, le=300)
+    # Provider cost/latency recording (see core/usage.py). Empty
+    # LLM_PRICING_JSON (the default) means no prices are known: calls
+    # still record duration and provider-reported tokens, but cost
+    # stays unknown -- prices are never invented. To enable cost
+    # estimates, configure real prices per 1,000 tokens, e.g.
+    # {"openai_compatible/gpt-4o-mini": {"input_per_1k_tokens": 0.00015,
+    #  "output_per_1k_tokens": 0.0006, "currency": "USD"}}
+    llm_pricing_json: str = ""
+    # Bounded in-memory usage records kept for GET /usage.
+    usage_max_records: int = Field(default=1000, ge=1, le=100_000)
 
     model_config = SettingsConfigDict(
         env_file=".env",

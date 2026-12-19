@@ -13,6 +13,7 @@
 - **Agent**：简单规划与工具调用；工具采用显式白名单，不执行任意 Shell 命令。
 - **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
 - **API**：FastAPI + 自动生成 OpenAPI 文档；可选 API Key 认证与按客户端 IP 的限流（见第 3 节）。
+- **调用记录**：每次模型调用（`/chat` 与 Agent 模型步）记录 provider、模型、耗时与服务商上报的 token 用量，`GET /usage` 按 provider/模型汇总；成本仅在配置了真实价格表（`LLM_PRICING_JSON`）时估算，否则明确标为未知，绝不编造价格。记录只含长度与计数，不含 prompt/响应原文或密钥。
 - **测试**：pytest 单元测试。
 
 ## 项目结构
@@ -27,6 +28,7 @@ NEURAL-LAB/
 ├── core/
 │   ├── llm_engine.py
 │   ├── model_router.py
+│   ├── usage.py
 │   └── memory.py
 ├── rag/
 │   ├── chunking.py
@@ -159,6 +161,32 @@ curl -X POST http://127.0.0.1:8000/evaluate \
   -d '{"top_k":3,"cases":[{"query":"自注意力机制是什么","expected_titles":["Transformer 笔记"]}]}'
 ```
 
+### 调用用量与成本汇总
+
+```bash
+curl http://127.0.0.1:8000/usage
+```
+
+每次模型调用（`/chat` 与 Agent 模型步）都会记录 provider、模型、耗时（毫秒）、
+成败与服务商上报的 token 用量（prompt/completion/total）；服务商未上报时记为未知，
+不做本地估算（Mock 模式恒为未知）。汇总按 provider/模型给出调用次数、成功/失败、
+总/平均耗时、token 合计（含未上报次数）与成本。记录只保存 prompt/响应的字符长度
+与失败的异常类型，不保存原文或密钥。记录保存在进程内有界缓冲
+（`USAGE_MAX_RECORDS`，默认 1000 条），重启清零，不是计费账本；多实例部署需另接
+共享存储。
+
+成本估算默认关闭：未配置价格时 `known_cost_total` 为 `null`、
+`cost_unknown_calls` 计入未知次数，系统不会编造价格。需要估算时在 `.env` 配置
+真实价格（每 1000 token 的输入/输出价，键为 `provider/model` 或裸模型名，币种必填；下面数值只是格式示例，请按服务商现价填写）：
+
+```env
+LLM_PRICING_JSON={"openai_compatible/gpt-4o-mini": {"input_per_1k_tokens": 0.00015, "output_per_1k_tokens": 0.0006, "currency": "USD"}}
+```
+
+只有价格已配置且服务商同时上报了 prompt 与 completion token 时才计算该次成本
+（仅上报 total 无法诚实拆分输入/输出价，仍标未知）；价格 JSON 写错会在启动时
+明确报错，而不是悄悄算错。
+
 ### Agent
 
 ```bash
@@ -231,6 +259,7 @@ pytest -q
 3. 为 Agent 增加结构化计划、超时、调用预算和审计日志。
 4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；后续可增加流式输出与多用户认证。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
+6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；后续可做持久化与按会话/用户维度汇总。
 
 ## License
 

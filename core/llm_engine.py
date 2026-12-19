@@ -1,19 +1,44 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
 
+from core.usage import TokenUsage
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """Generated text plus provider-reported token usage, if any.
+
+    ``usage`` is ``None`` when the provider did not report token
+    counts (always the case for the mock provider); counts are never
+    estimated locally.
+    """
+
+    text: str
+    usage: TokenUsage | None = None
+
 
 class LLMProvider(ABC):
     name = "base"
+    model = "unknown"
 
     @abstractmethod
     async def generate(self, prompt: str, system: str | None = None) -> str:
         raise NotImplementedError
 
+    async def generate_detailed(
+        self, prompt: str, system: str | None = None
+    ) -> GenerationResult:
+        """Generate with usage metadata; default reports no usage."""
+        text = await self.generate(prompt, system=system)
+        return GenerationResult(text=text, usage=None)
+
 
 class MockProvider(LLMProvider):
     name = "mock"
+    model = "mock"
 
     async def generate(self, prompt: str, system: str | None = None) -> str:
         # Deterministic local response for setup, tests, and demonstrations.
@@ -47,6 +72,12 @@ class OpenAICompatibleProvider(LLMProvider):
         self.timeout = timeout
 
     async def generate(self, prompt: str, system: str | None = None) -> str:
+        result = await self.generate_detailed(prompt, system=system)
+        return result.text
+
+    async def generate_detailed(
+        self, prompt: str, system: str | None = None
+    ) -> GenerationResult:
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -64,4 +95,7 @@ class OpenAICompatibleProvider(LLMProvider):
             raise RuntimeError("模型服务返回的数据格式不符合 Chat Completions 规范") from exc
         if not isinstance(content, str) or not content.strip():
             raise RuntimeError("模型服务返回了空内容或非文本内容")
-        return content
+        return GenerationResult(
+            text=content,
+            usage=TokenUsage.from_provider_payload(data.get("usage")),
+        )

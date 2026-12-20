@@ -1,4 +1,7 @@
+import json
+
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from app.config import get_settings
 from app.security import ApiSecurityMiddleware, FixedWindowRateLimiter
 from app.schemas import (
@@ -75,16 +78,47 @@ async def health():
     }
 
 
-@app.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+def _chat_prompt(request: ChatRequest) -> str:
     history = memory.get_recent(request.session_id, limit=8)
     if history:
         context = "\n".join(
             f"{item['role']}: {item['content']}" for item in history
         )
-        prompt = f"对话历史：\n{context}\n\n当前用户问题：{request.message}"
-    else:
-        prompt = request.message
+        return f"对话历史：\n{context}\n\n当前用户问题：{request.message}"
+    return request.message
+
+
+@app.post("/chat", response_model=None)
+async def chat(request: ChatRequest):
+    """Chat; ``stream=true`` returns SSE, otherwise the original JSON.
+
+    SSE events: ``start`` (streaming=native|simulated, provider,
+    model), ``delta`` ({delta}), then exactly one of ``done``
+    ({answer, session_id, provider}) or ``error`` ({code, ...}).
+    Auth/rate-limit middleware runs before this handler either way.
+    The exchange is persisted only on ``done`` -- provider errors,
+    budget aborts and client disconnects leave no orphan messages.
+    """
+    prompt = _chat_prompt(request)
+    if request.stream:
+        async def events():
+            async for event in model_router.generate_stream(
+                prompt,
+                system="你是 NEURAL-LAB 的 AI 研究助理。回答准确、清楚；不知道时明确说明。",
+            ):
+                if event["type"] == "done":
+                    memory.add_many(
+                        request.session_id,
+                        [("user", request.message),
+                         ("assistant", event["answer"])],
+                    )
+                    event = {**event, "session_id": request.session_id}
+                yield (f"event: {event['type']}\n"
+                       f"data: {json.dumps(event, ensure_ascii=False)}\n\n")
+        return StreamingResponse(
+            events(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache",
+                     "X-Accel-Buffering": "no"})
     try:
         answer = await model_router.generate(
             prompt,

@@ -1,7 +1,9 @@
+import asyncio
 import logging
 import time
+from typing import AsyncIterator
 
-from core.budget import BudgetGuard, BudgetLimits
+from core.budget import BudgetExceededError, BudgetGuard, BudgetLimits
 from core.llm_engine import LLMProvider, MockProvider, OpenAICompatibleProvider
 from core.usage import PriceTable, UsageRecorder
 
@@ -97,6 +99,98 @@ class ModelRouter:
             cost_currency=record.cost_currency,
         )
         return result.text
+
+
+    async def generate_stream(
+        self, prompt: str, system: str | None = None
+    ) -> AsyncIterator[dict]:
+        """Yield start/delta/done|error events for one streamed call.
+
+        Budget reservation happens before the provider is contacted
+        (a rejected call yields only an error event and never reaches
+        the provider); token/cost settle after the stream ends, with
+        the same fail-closed unknown-usage semantics as generate().
+        Providers without native streaming are honestly labelled
+        ``simulated``: the full answer is generated first, then
+        chunked. Usage/audit records hold lengths and error types
+        only. Client disconnect (generator close/cancel) records a
+        failed call and settles it as failed, like a provider error.
+        """
+        native = bool(getattr(self.provider, "supports_streaming", False))
+        with self.budget_guard.run_scope():
+            try:
+                self.budget_guard.begin_call(
+                    provider=self.provider.name,
+                    model=self.provider.model,
+                    prompt_chars=len(prompt),
+                )
+            except BudgetExceededError as exc:
+                yield {"type": "error", "code": "budget_exceeded",
+                       "detail": exc.to_detail()}
+                return
+            yield {"type": "start",
+                   "streaming": "native" if native else "simulated",
+                   "provider": self.provider.name,
+                   "model": self.provider.model}
+            started = time.perf_counter()
+            parts: list[str] = []
+            usage = None
+            try:
+                if native:
+                    async for chunk in self.provider.stream(prompt, system=system):
+                        if chunk.usage is not None:
+                            usage = chunk.usage
+                        if chunk.text:
+                            parts.append(chunk.text)
+                            yield {"type": "delta", "delta": chunk.text}
+                else:
+                    result = await self.provider.generate_detailed(prompt, system=system)
+                    usage = result.usage
+                    for i in range(0, len(result.text), 40):
+                        piece = result.text[i:i + 40]
+                        parts.append(piece)
+                        yield {"type": "delta", "delta": piece}
+            except BaseException as exc:
+                # Includes CancelledError/GeneratorExit on disconnect.
+                try:
+                    self.usage_recorder.record(
+                        provider=self.provider.name, model=self.provider.model,
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                        success=False, error_type=type(exc).__name__,
+                        prompt_chars=len(prompt),
+                        response_chars=sum(len(x) for x in parts),
+                    )
+                    self.budget_guard.settle_failed_call()
+                except Exception:
+                    logger.exception(
+                        "failed to record failed streamed call provider=%s model=%s",
+                        self.provider.name, self.provider.model)
+                if isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
+                    raise
+                yield {"type": "error", "code": "provider_error",
+                       "error_type": type(exc).__name__}
+                return
+            answer = "".join(parts)
+            record = self.usage_recorder.record(
+                provider=self.provider.name, model=self.provider.model,
+                duration_ms=(time.perf_counter() - started) * 1000,
+                success=True, prompt_chars=len(prompt),
+                response_chars=len(answer), usage=usage)
+            try:
+                self.budget_guard.settle_call(
+                    provider=self.provider.name, model=self.provider.model,
+                    prompt_chars=len(prompt), usage=usage,
+                    estimated_cost=record.estimated_cost,
+                    cost_currency=record.cost_currency)
+            except BudgetExceededError as exc:
+                # Deltas already sent cannot be unsent; report the
+                # abort explicitly and do not emit done (callers must
+                # not persist the answer).
+                yield {"type": "error", "code": "budget_exceeded",
+                       "detail": exc.to_detail()}
+                return
+            yield {"type": "done", "answer": answer,
+                   "provider": self.provider.name}
 
     def usage_summary(self) -> dict:
         summary = self.usage_recorder.summary()

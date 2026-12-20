@@ -26,6 +26,9 @@ AgentTask = Annotated[
 class ChatRequest(BaseModel):
     message: ChatMessage
     session_id: SessionId = "default"
+    # Opt-in SSE streaming; omitted/false keeps the original JSON
+    # response shape exactly.
+    stream: bool = False
 
 
 class ChatResponse(BaseModel):

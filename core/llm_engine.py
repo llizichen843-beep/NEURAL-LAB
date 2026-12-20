@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import json
+from typing import AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
@@ -20,9 +22,45 @@ class GenerationResult:
     usage: TokenUsage | None = None
 
 
+@dataclass(frozen=True)
+class StreamChunk:
+    """One streamed delta; usage rides the final chunk when reported."""
+    text: str = ""
+    usage: TokenUsage | None = None
+
+
+def parse_openai_stream_line(line: str) -> StreamChunk | None:
+    """Parse one OpenAI-compatible SSE line; None for comments/[DONE]."""
+    line = line.strip()
+    if not line or line.startswith(":") or not line.startswith("data:"):
+        return None
+    payload = line[5:].strip()
+    if payload == "[DONE]":
+        return None
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("模型服务流式返回的数据格式不符合 Chat Completions 规范") from exc
+    text = ""
+    try:
+        choices = data.get("choices") or []
+        if choices:
+            text = choices[0].get("delta", {}).get("content") or ""
+    except (AttributeError, IndexError, TypeError) as exc:
+        raise RuntimeError("模型服务流式返回的数据格式不符合 Chat Completions 规范") from exc
+    if not isinstance(text, str):
+        raise RuntimeError("模型服务流式返回了非文本内容")
+    return StreamChunk(text=text, usage=TokenUsage.from_provider_payload(data.get("usage")))
+
+
 class LLMProvider(ABC):
     name = "base"
     model = "unknown"
+    supports_streaming = False
+
+    async def stream(self, prompt: str, system: str | None = None) -> AsyncIterator[StreamChunk]:
+        raise NotImplementedError("provider does not support native streaming")
+        yield  # pragma: no cover - makes this an async generator
 
     @abstractmethod
     async def generate(self, prompt: str, system: str | None = None) -> str:
@@ -53,6 +91,7 @@ class MockProvider(LLMProvider):
 
 class OpenAICompatibleProvider(LLMProvider):
     name = "openai_compatible"
+    supports_streaming = True
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 30.0):
         api_key = api_key.strip()
@@ -99,3 +138,23 @@ class OpenAICompatibleProvider(LLMProvider):
             text=content,
             usage=TokenUsage.from_provider_payload(data.get("usage")),
         )
+
+
+    async def stream(self, prompt: str, system: str | None = None) -> AsyncIterator[StreamChunk]:
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        payload = {
+            "model": self.model, "messages": messages, "temperature": 0.3,
+            "stream": True, "stream_options": {"include_usage": True},
+        }
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    chunk = parse_openai_stream_line(line)
+                    if chunk is not None and (chunk.text or chunk.usage is not None):
+                        yield chunk

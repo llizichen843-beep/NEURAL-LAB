@@ -125,6 +125,18 @@ curl -X POST http://127.0.0.1:8000/chat \
   -d '{"message":"解释什么是 Transformer","session_id":"demo"}'
 ```
 
+流式输出（SSE）：请求体加 `"stream": true`，响应为 `text/event-stream`，
+事件依次为 `start`（含 `streaming`：`native` 为服务商真流式，`simulated`
+为无原生流式的 provider 先生成完整回答再分块、如实标注，不冒充真流式）、
+若干 `delta`（`{"delta": "..."}`），最后恰好一个 `done`
+（`{"answer", "session_id", "provider"}`）或 `error`
+（`{"code": "provider_error"|"budget_exceeded", ...}`，只含错误类型/预算
+明细，不含上游响应原文或密钥）。认证与限流在流开始前执行；预算在联系
+服务商前预留、流结束后按上报用量结算，未知用量 fail-closed 语义与非流式
+一致（结算超限时已发出的 delta 无法撤回，但会发 `error` 而非 `done`，
+且不落对话记忆）。客户端中途断开按失败调用记录用量（只记长度与错误
+类型）。不带 `stream` 时响应形状与此前完全一致。
+
 ### 添加、更新与删除知识文档
 
 文档以标题为标识：重复提交相同标题和内容会被去重（返回

@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     # local development; set API_KEY to a long random secret before
     # exposing the service. Distinct from LLM_API_KEY (outbound).
     api_key: str = ""
+    # Multi-user inbound auth (see core/users.py): JSON object mapping
+    # user id -> key, or -> {"sha256": "<hex digest>"} for pre-hashed
+    # keys. Each user gets isolated usage records and budget window.
+    # The single API_KEY above keeps working as user "default"; with
+    # neither configured auth is disabled (local mode, user "local").
+    api_users_json: str = ""
     # Per-client-IP fixed-window rate limit (see app/security.py).
     rate_limit_enabled: bool = True
     rate_limit_requests: int = Field(default=120, ge=1, le=100_000)
@@ -111,6 +117,20 @@ class Settings(BaseSettings):
         # Blank means "auth disabled", so unlike other settings an empty
         # value is valid here; surrounding whitespace is never significant.
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("api_users_json", mode="before")
+    @classmethod
+    def _strip_api_users_json(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _validate_user_keys(self):
+        # Fail at startup on malformed multi-user config instead of
+        # silently locking everyone out (or letting everyone in).
+        from core.users import parse_user_keys
+
+        parse_user_keys(self.api_key, self.api_users_json)
+        return self
 
     @field_validator("llm_api_key", mode="before")
     @classmethod

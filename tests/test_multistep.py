@@ -41,7 +41,7 @@ class _RecordingRouter:
         self.delay = delay
         self.prompts = []
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         self.prompts.append(prompt)
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -356,7 +356,7 @@ class _CountingProvider(LLMProvider):
         self.usage = usage
         self.calls = 0
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         return "回答"
 
     async def generate_detailed(self, prompt, system=None):

@@ -36,7 +36,7 @@ class _UsageProvider(LLMProvider):
     def __init__(self, usage):
         self._usage = usage
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         return "回答"
 
     async def generate_detailed(self, prompt, system=None):
@@ -47,7 +47,7 @@ class _FailingProvider(LLMProvider):
     name = "fake"
     model = "fake-model"
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         raise RuntimeError("upstream failed with api_key=sk-secretvalue123")
 
 

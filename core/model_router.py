@@ -5,6 +5,7 @@ from typing import AsyncIterator
 
 from core.budget import BudgetExceededError, BudgetGuard, BudgetLimits
 from core.llm_engine import LLMProvider, MockProvider, OpenAICompatibleProvider
+from core.identity import current_user_id
 from core.usage import PriceTable, UsageRecorder
 
 logger = logging.getLogger("neural_lab.model_router")
@@ -42,17 +43,27 @@ class ModelRouter:
             )
         self.budget_guard = budget_guard
 
-    async def generate(self, prompt: str, system: str | None = None) -> str:
+    async def generate(
+        self, prompt: str, system: str | None = None,
+        user_id: str | None = None,
+    ) -> str:
         # Inside an agent run this reuses the run's budget; a bare
-        # call gets a fresh single-call run scope.
-        with self.budget_guard.run_scope():
-            return await self._generate(prompt, system=system)
+        # call gets a fresh single-call run scope. Usage and the
+        # budget window are attributed to the authenticated user.
+        user_id = user_id or current_user_id()
+        with self.budget_guard.run_scope(user_id):
+            return await self._generate(prompt, system=system, user_id=user_id)
 
-    async def _generate(self, prompt: str, system: str | None = None) -> str:
+    async def _generate(
+        self, prompt: str, system: str | None = None,
+        user_id: str | None = None,
+    ) -> str:
+        user_id = user_id or current_user_id()
         self.budget_guard.begin_call(
             provider=self.provider.name,
             model=self.provider.model,
             prompt_chars=len(prompt),
+            user_id=user_id,
         )
         started = time.perf_counter()
         try:
@@ -68,8 +79,9 @@ class ModelRouter:
                     success=False,
                     error_type=type(exc).__name__,
                     prompt_chars=len(prompt),
+                    user_id=user_id,
                 )
-                self.budget_guard.settle_failed_call()
+                self.budget_guard.settle_failed_call(user_id)
             except Exception:
                 # Accounting persistence failed; log it (content-free)
                 # but never mask the provider's original error.
@@ -87,6 +99,7 @@ class ModelRouter:
             prompt_chars=len(prompt),
             response_chars=len(result.text),
             usage=result.usage,
+            user_id=user_id,
         )
         # Raises BudgetExceededError if this call pushed a scope over
         # its token/cost limit (or usage is unknown under "reject").
@@ -97,12 +110,14 @@ class ModelRouter:
             usage=result.usage,
             estimated_cost=record.estimated_cost,
             cost_currency=record.cost_currency,
+            user_id=user_id,
         )
         return result.text
 
 
     async def generate_stream(
-        self, prompt: str, system: str | None = None
+        self, prompt: str, system: str | None = None,
+        user_id: str | None = None,
     ) -> AsyncIterator[dict]:
         """Yield start/delta/done|error events for one streamed call.
 
@@ -117,12 +132,14 @@ class ModelRouter:
         failed call and settles it as failed, like a provider error.
         """
         native = bool(getattr(self.provider, "supports_streaming", False))
-        with self.budget_guard.run_scope():
+        user_id = user_id or current_user_id()
+        with self.budget_guard.run_scope(user_id):
             try:
                 self.budget_guard.begin_call(
                     provider=self.provider.name,
                     model=self.provider.model,
                     prompt_chars=len(prompt),
+                    user_id=user_id,
                 )
             except BudgetExceededError as exc:
                 yield {"type": "error", "code": "budget_exceeded",
@@ -159,8 +176,9 @@ class ModelRouter:
                         success=False, error_type=type(exc).__name__,
                         prompt_chars=len(prompt),
                         response_chars=sum(len(x) for x in parts),
+                        user_id=user_id,
                     )
-                    self.budget_guard.settle_failed_call()
+                    self.budget_guard.settle_failed_call(user_id)
                 except Exception:
                     logger.exception(
                         "failed to record failed streamed call provider=%s model=%s",
@@ -175,7 +193,7 @@ class ModelRouter:
                 provider=self.provider.name, model=self.provider.model,
                 duration_ms=(time.perf_counter() - started) * 1000,
                 success=True, prompt_chars=len(prompt),
-                response_chars=len(answer), usage=usage)
+                response_chars=len(answer), usage=usage, user_id=user_id)
             try:
                 self.budget_guard.settle_call(
                     provider=self.provider.name, model=self.provider.model,
@@ -192,9 +210,11 @@ class ModelRouter:
             yield {"type": "done", "answer": answer,
                    "provider": self.provider.name}
 
-    def usage_summary(self) -> dict:
-        summary = self.usage_recorder.summary()
-        summary["budget"] = self.budget_guard.status()
+    def usage_summary(self, user_id: str | None = None) -> dict:
+        # Per-user isolation: only the caller's own records/window.
+        user_id = user_id or current_user_id()
+        summary = self.usage_recorder.summary(user_id=user_id)
+        summary["budget"] = self.budget_guard.status(user_id=user_id)
         return summary
 
 

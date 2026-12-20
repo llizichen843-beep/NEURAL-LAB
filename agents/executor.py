@@ -20,6 +20,7 @@ from agents.planner import (
 )
 from agents.tools import ToolRegistry
 from core.budget import BudgetExceededError
+from core.identity import current_user_id, user_scope
 
 
 class AgentTimeoutError(TimeoutError):
@@ -122,7 +123,10 @@ class AgentExecutor:
         )
         self.max_steps = _check_max_steps(max_steps)
 
-    async def run(self, task: str, steps: list[dict] | None = None) -> dict:
+    async def run(
+        self, task: str, steps: list[dict] | None = None,
+        user_id: str | None = None,
+    ) -> dict:
         """Run ``task`` as a rule-planned chain, or explicit ``steps``.
 
         Without ``steps`` the task is planned by
@@ -132,19 +136,23 @@ class AgentExecutor:
         :func:`agents.planner.build_plan`); ``task`` remains the
         plan's label, keeping the request/response contract unchanged.
         """
-        if steps is not None:
-            try:
-                plan = build_plan(task, steps)
-            except ValueError as exc:
-                self._audit_plan_rejected(task, exc)
-                raise
-        else:
-            plan = make_plan(task)
-        return await self._execute(plan, task)
+        with user_scope(user_id or current_user_id()):
+            if steps is not None:
+                try:
+                    plan = build_plan(task, steps)
+                except ValueError as exc:
+                    self._audit_plan_rejected(task, exc)
+                    raise
+            else:
+                plan = make_plan(task)
+            return await self._execute(plan, task)
 
-    async def run_plan(self, plan: Plan) -> dict:
+    async def run_plan(
+        self, plan: Plan, user_id: str | None = None
+    ) -> dict:
         """Execute a hand-built plan (same validation/abort semantics)."""
-        return await self._execute(plan, plan.task)
+        with user_scope(user_id or current_user_id()):
+            return await self._execute(plan, plan.task)
 
     def _audit_plan_rejected(self, task: str, exc: ValueError) -> str:
         run_id = uuid.uuid4().hex[:12]
@@ -194,7 +202,7 @@ class AgentExecutor:
         )
         results: dict[str, str] = {}
         run_scope = (
-            self.budget_guard.run_scope()
+            self.budget_guard.run_scope(current_user_id())
             if self.budget_guard is not None
             else nullcontext()
         )
@@ -452,6 +460,7 @@ class AgentExecutor:
                     self.model_router.generate(
                         resolved,
                         system="你是 NEURAL-LAB 的研究助理。回答要清晰，区分事实与不确定内容。",
+                        user_id=current_user_id(),
                     ),
                     timeout=timeout,
                 )

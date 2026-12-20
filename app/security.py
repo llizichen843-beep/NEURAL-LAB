@@ -2,9 +2,15 @@
 
 Design notes
 ------------
-* Authentication is opt-in: when ``API_KEY`` is empty/unset the service
-  keeps its previous local-development behaviour (no key required).
-  As soon as a key is configured, every non-exempt endpoint requires it.
+* Authentication is opt-in: when neither ``API_KEY`` nor
+  ``API_USERS_JSON`` is configured the service keeps its previous
+  local-development behaviour (no key required, user ``local``).
+  As soon as any key is configured, every non-exempt endpoint
+  requires one. ``API_KEY`` authenticates as user ``default``;
+  ``API_USERS_JSON`` gives each user an independent key (see
+  ``core/users.py`` -- only SHA-256 digests are kept, compared in
+  constant time). The authenticated user id lands on
+  ``request.state.user_id`` and drives usage/budget isolation.
 * Only ``/health`` is exempt (from both auth and rate limiting) so that
   container/orchestrator health probes keep working without a secret.
   The OpenAPI docs are *not* exempt when a key is configured.
@@ -21,7 +27,6 @@ Design notes
 
 from __future__ import annotations
 
-import hmac
 import math
 import threading
 import time
@@ -30,6 +35,9 @@ from typing import Callable
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+from core.identity import LOCAL_USER_ID, user_scope
+from core.users import authenticate_key, parse_user_keys
 
 EXEMPT_PATHS = frozenset({"/health"})
 
@@ -96,6 +104,18 @@ class ApiSecurityMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self._settings = settings
         self._rate_limiter = rate_limiter
+        # (api_key, api_users_json) -> {user_id: digest}; rebuilt only
+        # when the live settings actually change.
+        self._registry_cache: tuple[tuple[str, str], dict[str, str]] | None = None
+
+    def _registry(self, settings) -> dict[str, str]:
+        cache_key = (settings.api_key or "", settings.api_users_json or "")
+        if self._registry_cache is None or self._registry_cache[0] != cache_key:
+            self._registry_cache = (
+                cache_key,
+                parse_user_keys(settings.api_key, settings.api_users_json),
+            )
+        return self._registry_cache[1]
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path in EXEMPT_PATHS:
@@ -116,16 +136,17 @@ class ApiSecurityMiddleware(BaseHTTPMiddleware):
                     headers={"Retry-After": str(retry_after)},
                 )
 
-        configured_key = (settings.api_key or "").strip()
-        if configured_key:
-            presented = _presented_key(request)
-            if presented is None or not hmac.compare_digest(
-                presented, configured_key
-            ):
+        registry = self._registry(settings)
+        if registry:
+            user_id = authenticate_key(_presented_key(request), registry)
+            if user_id is None:
                 return JSONResponse(
                     status_code=401,
                     content={"detail": "缺少或无效的 API Key"},
                     headers={"WWW-Authenticate": "ApiKey"},
                 )
-
-        return await call_next(request)
+        else:
+            user_id = LOCAL_USER_ID
+        request.state.user_id = user_id
+        with user_scope(user_id):
+            return await call_next(request)

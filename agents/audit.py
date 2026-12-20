@@ -10,6 +10,8 @@ import json
 import logging
 import re
 
+from core.identity import current_user_id
+
 logger = logging.getLogger("neural_lab.agent.audit")
 
 _MAX_LOGGED_ARGUMENT = 120
@@ -49,6 +51,10 @@ def summarize_argument(argument: str) -> dict:
 
 
 def emit(event: str, **fields) -> None:
-    """Write one structured audit event as a JSON log line."""
-    record = {"event": event, **fields}
+    """Write one structured audit event as a JSON log line.
+
+    Every event carries the authenticated ``user_id`` (an
+    operator-chosen name, never a key) for per-user attribution.
+    """
+    record = {"event": event, "user_id": current_user_id(), **fields}
     logger.info(json.dumps(record, ensure_ascii=False, default=str))

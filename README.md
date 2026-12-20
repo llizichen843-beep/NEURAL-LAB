@@ -10,7 +10,7 @@
 - **模型路由**：按配置选择模型提供方。
 - **对话记忆**：基于 SQLite 保存会话消息。
 - **RAG**：文档切块、TF-IDF 检索、引用来源返回；知识 chunks 与对话记忆共用 `DATABASE_PATH` 指向的 SQLite 数据库，重启后可恢复。TF-IDF 是轻量基线，不是神经向量数据库。
-- **Agent**：结构化计划与多步工具链（步骤依赖、中间结果传递、失败中止、步数上限）；工具采用显式白名单，不执行任意 Shell 命令。
+- **Agent**：结构化计划与多步工具链（步骤依赖、中间结果传递、并行组、条件分支、失败中止、步数上限）；工具采用显式白名单，不执行任意 Shell 命令。
 - **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
 - **API**：FastAPI + 自动生成 OpenAPI 文档；可选 API Key 认证与按客户端 IP 的限流（见第 3 节）。
 - **调用记录**：每次模型调用（`/chat` 与 Agent 模型步）记录 provider、模型、耗时与服务商上报的 token 用量，`GET /usage` 按 provider/模型汇总；成本仅在配置了真实价格表（`LLM_PRICING_JSON`）时估算，否则明确标为未知，绝不编造价格。记录只含长度与计数，不含 prompt/响应原文或密钥。
@@ -302,11 +302,38 @@ curl -X POST http://127.0.0.1:8000/agent \
 ```
 
 其二，在请求体中显式给出 `steps`（每步含 `kind`、`argument`，可选 `step_id`、`tool`、
-`depends_on`、`explanation`；`task` 仍为计划标签）。引用了某步结果就必须在 `depends_on`
-中声明该步，未知/向前/自依赖、重复依赖与格式错误的结果引用都在执行前被拒绝（`400`）。
+`depends_on`、`depends_on_any`、`condition`、`parallel_group`、`explanation`；`task` 仍为
+计划标签）。引用了某步结果就必须在 `depends_on` 或 `depends_on_any` 中声明该步，
+未知/向前/自依赖、重复依赖与格式错误的结果引用都在执行前被拒绝（`400`）。
 
-步骤按顺序执行；任一步失败、超时或超预算即中止整次运行，后续步骤标为 `skipped` 且不执行，
-原有错误契约不变（超时 `504`、预算 `429`、校验/工具错误 `400`）。单次计划步数上限由
+并行与条件分支（仅显式 `steps`）：连续步骤共享同一 `parallel_group` 时并发执行，
+不带组的步骤保持原有顺序执行，旧计划行为不变；组内步骤不能互相依赖或以组内结果为
+条件，组名重复出现必须连续排列。`condition`（`{step_id, operator, value}`，条件步
+必须在 `depends_on` 中声明）按固定运算符集（`equals`/`not_equals`/`contains`/
+`not_contains`/`gt`/`gte`/`lt`/`lte`/`is_empty`/`is_not_empty`，不求值任意表达式）
+决定分支：不匹配的步骤标为 `skipped`（`skip_reason="condition_not_met"`）但不中止
+运行；依赖被跳过步骤的后续步同样跳过（`dependency_skipped`），而 `depends_on_any`
+汇合步只要所列步骤至少一个成功即执行，引用未走分支的结果代入为空字符串。运行
+`result` 为按列出顺序最后一个成功步骤的结果（全部成功时与原来「最后一步」一致）。
+
+```bash
+curl -X POST http://127.0.0.1:8000/agent \
+  -H "Content-Type: application/json" \
+  -d '{"task":"并行加分支","steps":[
+    {"step_id":"a","kind":"tool","tool":"calculator","argument":"12 * 8","parallel_group":"g"},
+    {"step_id":"b","kind":"tool","tool":"calculator","argument":"1 + 1","parallel_group":"g"},
+    {"step_id":"big","kind":"tool","tool":"calculator","argument":"{{a.result}} + 4",
+     "depends_on":["a"],"condition":{"step_id":"a","operator":"gt","value":"50"}},
+    {"step_id":"small","kind":"tool","tool":"calculator","argument":"{{a.result}} + 1",
+     "depends_on":["a"],"condition":{"step_id":"a","operator":"lte","value":"50"}}]}'
+# a、b 并发；big 执行（result 为 "100"），small 跳过（condition_not_met）
+```
+
+步骤默认按顺序执行；任一步失败、超时或超预算即中止整次运行，后续步骤标为 `skipped`
+且不执行，并行组内首个失败会取消仍在运行的兄弟步（模型调用可取消，工具线程无法
+强杀、可能后台完成，与超时语义一致），已完成的兄弟步保留真实状态，抛出的异常由
+列出顺序中第一个失败步决定。原有错误契约不变（超时 `504`、预算 `429`、校验/工具
+错误 `400`）。单次计划步数上限由
 `AGENT_MAX_STEPS` 配置（默认 20，硬上限 20），超限在任何工具/模型调用前拒绝。全部模型步
 共享同一次运行的调用预算，未知 token/成本仍按预算的 fail-closed 语义处理，绝不按零计入。
 
@@ -366,7 +393,7 @@ pytest -q
 
 1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
 2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
-3. Agent 结构化计划、超时、审计日志、调用预算（单次运行 + 固定窗口的次数/token/成本上限）与多步规划（步骤依赖、中间结果传递、失败中止、步数上限）已完成；预算窗口已持久化到 SQLite 且同库多实例共享；后续可做并行分支或条件分支。
+3. Agent 结构化计划、超时、审计日志、调用预算（单次运行 + 固定窗口的次数/token/成本上限）、多步规划与并行组/条件分支已完成；预算窗口已持久化到 SQLite 且同库多实例共享；后续可做真实 Embedding 或多用户认证。
 4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；后续可增加流式输出与多用户认证。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
 6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；记录已持久化到 SQLite（有界保留）；后续可做按会话/用户维度汇总。

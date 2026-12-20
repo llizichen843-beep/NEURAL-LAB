@@ -23,6 +23,75 @@ class StepStatus(str, Enum):
     SKIPPED = "skipped"
 
 
+CONDITION_OPERATORS = (
+    "equals",
+    "not_equals",
+    "contains",
+    "not_contains",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "is_empty",
+    "is_not_empty",
+)
+_NUMERIC_OPERATORS = ("gt", "gte", "lt", "lte")
+_VALUELESS_OPERATORS = ("is_empty", "is_not_empty")
+
+
+@dataclass
+class StepCondition:
+    """Gate a step on an earlier step's result (conditional branch).
+
+    ``step_id`` must also be declared in the step's ``depends_on``,
+    so the gated-on step is guaranteed to have succeeded before the
+    condition is evaluated. The comparison is a fixed operator set
+    over the result text -- never an evaluated expression. Numeric
+    operators parse both sides as floats; a non-numeric result makes
+    the condition not match (the branch is simply not taken).
+    """
+
+    step_id: str
+    operator: str
+    value: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "step_id": self.step_id,
+            "operator": self.operator,
+            "value": self.value,
+        }
+
+
+def evaluate_condition(condition: StepCondition, result: str) -> bool:
+    """Whether ``result`` satisfies ``condition`` (see StepCondition)."""
+    operator, value = condition.operator, condition.value
+    if operator == "is_empty":
+        return not result.strip()
+    if operator == "is_not_empty":
+        return bool(result.strip())
+    if operator == "equals":
+        return result == value
+    if operator == "not_equals":
+        return result != value
+    if operator == "contains":
+        return value in result
+    if operator == "not_contains":
+        return value not in result
+    if operator in _NUMERIC_OPERATORS:
+        try:
+            left, right = float(result), float(value)
+        except (TypeError, ValueError):
+            return False
+        return {
+            "gt": left > right,
+            "gte": left >= right,
+            "lt": left < right,
+            "lte": left <= right,
+        }[operator]
+    raise PlanValidationError(f"条件运算符不合法: {operator!r}")
+
+
 @dataclass
 class PlanStep:
     """One executable step of a structured plan.
@@ -30,8 +99,24 @@ class PlanStep:
     ``depends_on`` lists ids of earlier steps that must succeed before
     this step runs. A step receives an earlier step's output by
     referencing it in ``argument`` as ``{{step-id.result}}``; every
-    referenced step must also be declared in ``depends_on`` (enforced
-    by :func:`validate_plan`), so data flow is always explicit.
+    referenced step must also be declared in ``depends_on`` or
+    ``depends_on_any`` (enforced by :func:`validate_plan`), so data
+    flow is always explicit.
+
+    ``depends_on_any`` is the branch-join form: the step runs once
+    every listed step is terminal and at least one succeeded; a
+    reference to a listed step that was skipped (branch not taken)
+    resolves to ``""``. ``condition`` gates the step on an earlier
+    result; a non-matching condition marks the step ``skipped``
+    (``skip_reason="condition_not_met"``) without aborting the run,
+    and steps depending on a skipped step are likewise skipped
+    (``"dependency_skipped"``) unless they join via
+    ``depends_on_any``.
+
+    Consecutive steps sharing a ``parallel_group`` run concurrently
+    once reached; steps without a group keep the original sequential
+    order, so existing plans are unchanged. Group members may not
+    depend on (or be gated on) each other.
 
     ``resolved_argument``/``result``/``error``/``duration_ms`` are
     filled in by the executor; a freshly planned step is ``pending``
@@ -44,7 +129,11 @@ class PlanStep:
     explanation: str
     tool_name: str | None = None
     depends_on: list[str] = field(default_factory=list)
+    depends_on_any: list[str] = field(default_factory=list)
+    condition: StepCondition | None = None
+    parallel_group: str | None = None
     status: StepStatus = StepStatus.PENDING
+    skip_reason: str | None = None
     resolved_argument: str | None = None
     result: str | None = None
     error: str | None = None
@@ -58,8 +147,12 @@ class PlanStep:
             "argument": self.argument,
             "resolved_argument": self.resolved_argument,
             "depends_on": list(self.depends_on),
+            "depends_on_any": list(self.depends_on_any),
+            "condition": self.condition.to_dict() if self.condition else None,
+            "parallel_group": self.parallel_group,
             "explanation": self.explanation,
             "status": self.status.value,
+            "skip_reason": self.skip_reason,
             "result": self.result,
             "error": self.error,
             "duration_ms": self.duration_ms,
@@ -149,6 +242,20 @@ def validate_plan(
         raise PlanValidationError("计划至少需要一个步骤")
     if len(plan.steps) > max_steps:
         raise PlanValidationError(f"计划步骤数超过上限 {max_steps}")
+    # Parallel groups must be consecutive: a group name reappearing
+    # after other steps would make the execution order ambiguous.
+    seen_groups: set[str] = set()
+    previous_group: str | None = None
+    for step in plan.steps:
+        group = step.parallel_group
+        if group is not None and group != previous_group:
+            if group in seen_groups:
+                raise PlanValidationError(
+                    f"并行组 {group} 的步骤必须连续排列"
+                )
+            seen_groups.add(group)
+        previous_group = group
+    group_of = {s.step_id: s.parallel_group for s in plan.steps}
     earlier_ids: set[str] = set()
     for step in plan.steps:
         if not step.step_id or not step.step_id.strip():
@@ -179,6 +286,80 @@ def validate_plan(
                 raise PlanValidationError(
                     f"步骤 {step.step_id} 依赖了不存在或尚未执行的步骤: {dep}"
                 )
+        if step.parallel_group is not None and (
+            not isinstance(step.parallel_group, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", step.parallel_group)
+        ):
+            raise PlanValidationError(
+                f"步骤 {step.step_id} 并行组名不合法"
+            )
+        if not isinstance(step.depends_on_any, list) or not all(
+            isinstance(dep, str) for dep in step.depends_on_any
+        ):
+            raise PlanValidationError(
+                f"步骤 {step.step_id} depends_on_any 必须是 id 列表"
+            )
+        if len(set(step.depends_on_any)) != len(step.depends_on_any):
+            raise PlanValidationError(
+                f"步骤 {step.step_id} depends_on_any 重复"
+            )
+        for dep in step.depends_on_any:
+            if dep == step.step_id:
+                raise PlanValidationError(f"步骤 {step.step_id} 不能依赖自身")
+            if dep not in earlier_ids:
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 依赖了不存在或尚未执行的步骤: {dep}"
+                )
+            if dep in step.depends_on:
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 的依赖 {dep} 不能同时出现在"
+                    " depends_on 与 depends_on_any"
+                )
+        if step.parallel_group is not None:
+            for dep in [*step.depends_on, *step.depends_on_any]:
+                if group_of.get(dep) == step.parallel_group:
+                    raise PlanValidationError(
+                        f"步骤 {step.step_id} 不能依赖同一并行组的步骤: {dep}"
+                    )
+        if step.condition is not None:
+            condition = step.condition
+            if not isinstance(condition, StepCondition):
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 条件格式不合法"
+                )
+            if condition.operator not in CONDITION_OPERATORS:
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 条件运算符不合法: "
+                    f"{condition.operator!r}"
+                )
+            if condition.step_id not in step.depends_on:
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 的条件步骤 {condition.step_id} "
+                    "必须在 depends_on 中声明"
+                )
+            if condition.operator in _VALUELESS_OPERATORS:
+                if condition.value is not None:
+                    raise PlanValidationError(
+                        f"步骤 {step.step_id} 条件 {condition.operator} "
+                        "不应带 value"
+                    )
+            elif not isinstance(condition.value, str):
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 条件 {condition.operator} "
+                    "必须带字符串 value"
+                )
+            elif len(condition.value) > MAX_ARGUMENT_LENGTH:
+                raise PlanValidationError(
+                    f"步骤 {step.step_id} 条件 value 过长"
+                )
+            elif condition.operator in _NUMERIC_OPERATORS:
+                try:
+                    float(condition.value)
+                except ValueError:
+                    raise PlanValidationError(
+                        f"步骤 {step.step_id} 数值条件 value 不是数字: "
+                        f"{condition.value!r}"
+                    ) from None
         # A "{{" that is not a well-formed reference would otherwise
         # be passed verbatim to a tool/model and fail confusingly.
         without_references = _RESULT_REFERENCE.sub("", step.argument)
@@ -188,10 +369,10 @@ def validate_plan(
                 "应为 {{step-id.result}}"
             )
         for ref in referenced_step_ids(step.argument):
-            if ref not in step.depends_on:
+            if ref not in step.depends_on and ref not in step.depends_on_any:
                 raise PlanValidationError(
                     f"步骤 {step.step_id} 引用了 {ref} 的结果，"
-                    "但未在 depends_on 中声明"
+                    "但未在 depends_on 或 depends_on_any 中声明"
                 )
         earlier_ids.add(step.step_id)
 
@@ -275,8 +456,9 @@ def build_plan(task: str, step_specs: list[dict]) -> Plan:
     """Build a plan from caller-supplied step specs (POST /agent ``steps``).
 
     Each spec: ``kind`` (``tool``/``model``), ``argument``, optional
-    ``step_id`` (defaults to ``step-N``), ``tool``, ``depends_on`` and
-    ``explanation``. Structural problems raise
+    ``step_id`` (defaults to ``step-N``), ``tool``, ``depends_on``,
+    ``depends_on_any``, ``condition`` (``{step_id, operator, value}``),
+    ``parallel_group`` and ``explanation``. Structural problems raise
     :class:`PlanValidationError`; full validation (allowlist,
     dependencies, step limit) still happens in :func:`validate_plan`
     before execution.
@@ -296,6 +478,21 @@ def build_plan(task: str, step_specs: list[dict]) -> Plan:
         explanation = spec.get("explanation") or (
             f"执行工具 {tool_name}。" if kind is StepKind.TOOL else "交由语言模型回答。"
         )
+        condition = None
+        raw_condition = spec.get("condition")
+        if raw_condition is not None:
+            if not isinstance(raw_condition, dict) or set(raw_condition) - {
+                "step_id", "operator", "value",
+            }:
+                raise PlanValidationError(
+                    f"步骤 {step_id} 条件必须是 "
+                    "{step_id, operator, value} 对象"
+                )
+            condition = StepCondition(
+                step_id=raw_condition.get("step_id") or "",
+                operator=raw_condition.get("operator") or "",
+                value=raw_condition.get("value"),
+            )
         steps.append(
             PlanStep(
                 step_id=step_id,
@@ -304,6 +501,9 @@ def build_plan(task: str, step_specs: list[dict]) -> Plan:
                 argument=spec.get("argument") or "",
                 explanation=explanation,
                 depends_on=list(spec.get("depends_on") or []),
+                depends_on_any=list(spec.get("depends_on_any") or []),
+                condition=condition,
+                parallel_group=spec.get("parallel_group") or None,
             )
         )
     return Plan(task=task.strip(), steps=steps)

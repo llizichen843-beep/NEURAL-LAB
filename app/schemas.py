@@ -52,13 +52,36 @@ StepId = Annotated[
 ]
 
 
+class AgentStepConditionRequest(BaseModel):
+    """Gate a step on an earlier step's result (conditional branch).
+
+    ``step_id`` must also appear in the step's ``depends_on``. The
+    operator set is fixed (no evaluated expressions); ``value`` is
+    required except for ``is_empty``/``is_not_empty``. A non-matching
+    condition skips the step without aborting the run.
+    """
+
+    step_id: StepId
+    operator: Literal[
+        "equals", "not_equals", "contains", "not_contains",
+        "gt", "gte", "lt", "lte", "is_empty", "is_not_empty",
+    ]
+    value: Optional[
+        Annotated[str, StringConstraints(max_length=4000)]
+    ] = None
+
+
 class AgentStepRequest(BaseModel):
     """One explicit step of a multi-step agent plan.
 
     ``depends_on`` may only name earlier steps; an earlier result is
     consumed by referencing ``{{step-id.result}}`` in ``argument``
-    (the reference must also be declared in ``depends_on``). Full
-    validation happens in agents/planner.py before execution.
+    (the reference must also be declared in ``depends_on`` or
+    ``depends_on_any``). ``depends_on_any`` joins conditional
+    branches (runs when at least one listed step succeeded).
+    Consecutive steps sharing ``parallel_group`` run concurrently;
+    omitting it keeps the original sequential order. Full validation
+    happens in agents/planner.py before execution.
     """
 
     step_id: Optional[StepId] = None
@@ -66,6 +89,11 @@ class AgentStepRequest(BaseModel):
     tool: Optional[StepId] = None
     argument: AgentTask
     depends_on: list[StepId] = Field(default_factory=list, max_length=20)
+    depends_on_any: list[StepId] = Field(
+        default_factory=list, max_length=20
+    )
+    condition: Optional[AgentStepConditionRequest] = None
+    parallel_group: Optional[StepId] = None
     explanation: Optional[
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
     ] = None

@@ -167,7 +167,7 @@ curl -X POST http://127.0.0.1:8000/retrieve \
   -d '{"query":"自注意力机制是什么","top_k":3}'
 ```
 
-融合公式为 `(1-w) * 归一化 TF-IDF + w * 余弦相似度`（`EMBEDDING_WEIGHT` 默认 0.5）；仅靠向量命中的 chunk 需余弦不低于 0.08，避免哈希碰撞带出无关结果。小型合成对照（6 篇文档、4 条查询，含 2 条词形变体查询）：纯 TF-IDF recall@3/MRR/hit 均为 0.5，融合后均为 1.0。样本极小且为合成数据，只验证机制、不能推广为质量结论；真实语料与真实 Embedding 模型的对照仍待做（provider 接口已用 mock transport 测试，未对真实服务验证）。
+融合公式为 `(1-w) * 归一化 TF-IDF + w * 余弦相似度`（`EMBEDDING_WEIGHT` 默认 0.5）；仅靠向量命中的 chunk 需余弦不低于 0.08，避免哈希碰撞带出无关结果。小型合成对照（6 篇文档、4 条查询，含 2 条词形变体查询）：纯 TF-IDF recall@3/MRR/hit 均为 0.5，融合后均为 1.0。样本极小且为合成数据，只验证机制、不能推广为质量结论；真实语料与真实 Embedding 模型的对照仍待做（provider 接口已用 mock transport 测试，未对真实服务验证）。对照脚手架已就绪：`python -m evaluation.embedding_benchmark --dataset evaluation/data/embedding_synthetic.json --providers tfidf,hashing` 可离线复跑合成对照（8 篇/6 条，同样只验证机制）；真实语料格式、标注建议与三路对照（含 `openai_compatible`，缺配置明确报错不静默回退）见 [docs/EMBEDDING_BENCHMARK.md](docs/EMBEDDING_BENCHMARK.md)。
 
 ### 评测基准
 

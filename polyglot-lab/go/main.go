@@ -2,11 +2,9 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
-	"math"
 	"os"
-	"sort"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -63,87 +61,18 @@ type result struct {
 	score float64
 }
 
+// search parses the corpus, builds the index concurrently (result is
+// identical to the serial build; see buildIndexConcurrent) and scores it.
 func search(corpusPath, query string, topK int) ([]result, error) {
-	file, err := os.Open(corpusPath)
+	raws, err := parseCorpus(corpusPath)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-
-	var docs []document
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\t", 3)
-		if len(parts) < 3 {
-			continue
-		}
-		title := tokenize(parts[1])
-		tokens := append(append(append([]string{}, title...), title...), tokenize(parts[2])...)
-		counts := map[string]int{}
-		for _, token := range tokens {
-			counts[token]++
-		}
-		docs = append(docs, document{parts[0], counts, len(tokens)})
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if len(docs) == 0 {
+	if len(raws) == 0 {
 		return nil, nil
 	}
-
-	totalLen := 0
-	df := map[string]int{}
-	for _, doc := range docs {
-		totalLen += doc.length
-		for term := range doc.counts {
-			df[term]++
-		}
-	}
-	avgLen := float64(totalLen) / float64(len(docs))
-
-	seen := map[string]bool{}
-	var queryTerms []string
-	for _, term := range tokenize(query) {
-		if !seen[term] {
-			seen[term] = true
-			queryTerms = append(queryTerms, term)
-		}
-	}
-	sort.Strings(queryTerms)
-
-	var results []result
-	for _, doc := range docs {
-		score := 0.0
-		for _, term := range queryTerms {
-			tf := doc.counts[term]
-			if tf == 0 {
-				continue
-			}
-			docFreq := float64(df[term])
-			idf := math.Log(1 + (float64(len(docs))-docFreq+0.5)/(docFreq+0.5))
-			score += idf * float64(tf) * (k1 + 1) /
-				(float64(tf) + k1*(1-b+b*float64(doc.length)/avgLen))
-		}
-		if score > 0 {
-			results = append(results, result{doc.id, score})
-		}
-	}
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].score != results[j].score {
-			return results[i].score > results[j].score
-		}
-		return results[i].id < results[j].id
-	})
-	if len(results) > topK {
-		results = results[:topK]
-	}
-	return results, nil
+	idx := buildIndexConcurrent(raws, runtime.NumCPU())
+	return searchIndex(idx, query, topK), nil
 }
 
 func main() {

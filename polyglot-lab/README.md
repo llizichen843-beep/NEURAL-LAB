@@ -47,6 +47,8 @@ make -C cpp wasm && node cpp/wasm_test.mjs
 # 浏览器演示（WASM 打分 + JS 分词/索引，见 web/README.md）
 python3 -m http.server 8000 --directory .  # 打开 http://localhost:8000/web/
 (cd go && go run . ../data/corpus.tsv "goroutine 并发")
+# Go 并发索引：与串行构建逐项一致性 + 竞态检测 + 构建基准
+(cd go && go test -race ./... && go test -run '^$' -bench BuildIndex -benchmem ./...)
 (cd rust && cargo run --release -- ../data/corpus.tsv "静态类型前端")
 ```
 
@@ -75,3 +77,20 @@ docs/WORK_REPORT.md   工作报告与实测结果
 主线“知索”（my-first-rag 仓库）解决真实问题：本地知识库、引用、拒答、评估。
 这里解决另一个问题：**同一算法在不同语言中如何保持行为一致，以及性能差多少**。
 两边共享 BM25 与中文分词的核心思想，但代码互不依赖。
+
+## Go 并发索引构建
+
+Go 引擎把语料切成连续分块，worker 池并发分词建索引（每 worker 独立的
+docs 与 df，无共享可变状态），再按分块顺序合并，因此结果与串行构建
+**逐项一致**（文档顺序、df、平均长度、搜索排名与分数），由
+`go/index_test.go` 对 1/2/3/4/8/64/1000 个 worker 锁定，CI 中以
+`go test -race` 运行（Python 套件 `tests/test_go_concurrent_index.py`
+调用，缺 Go 工具链时跳过）。
+
+基准（`go/index_bench_test.go`，5000 篇合成文档）**机器相关**，只应在
+同一台机器上串行/并发对照。2026-12-20 在 4 vCPU 共享机（Go 1.23.4）
+实测：串行约 71–73 ms/op、4 worker 并发约 78–85 ms/op，默认 GC 下
+**没有测出加速**——每轮约 48 万次分配，瓶颈在分配/GC 而非 CPU；
+`GOGC=off` 对照下串行约 101 ms/op、并发约 45 ms/op，说明 CPU 侧可
+并行扩展。换机器、语料规模或先做分配优化后应重测，不要把这组数字
+当作普遍结论。

@@ -9,7 +9,7 @@
 - **LLM Provider 抽象层**：Mock 模式开箱即用；可选接入 OpenAI-compatible Chat Completions API。
 - **模型路由**：按配置选择模型提供方。
 - **对话记忆**：基于 SQLite 保存会话消息。
-- **RAG**：文档切块、TF-IDF 检索、引用来源返回；知识 chunks 与对话记忆共用 `DATABASE_PATH` 指向的 SQLite 数据库，重启后可恢复。TF-IDF 是轻量基线，不是神经向量数据库。
+- **RAG**：文档切块、TF-IDF + Embedding 融合检索、引用来源返回；知识 chunks 与对话记忆共用 `DATABASE_PATH` 指向的 SQLite 数据库，重启后可恢复。默认 Embedding 是确定性离线哈希子词向量（`EMBEDDING_PROVIDER=hashing`，零新依赖，能匹配 retrieval/retriever 这类词形变体，但不是神经语义模型）；可切换到 OpenAI-compatible 真实 Embedding 模型（`openai_compatible`，需配模型与 key），或设 `none` 精确恢复纯 TF-IDF 基线。结果含 `score`（融合分）、`tfidf_score`、`embedding_score` 与 `retrieval`（`hybrid`/`tfidf`）；provider 失败明确报错（`/retrieve` 返回 502），不静默回退。
 - **Agent**：结构化计划与多步工具链（步骤依赖、中间结果传递、并行组、条件分支、失败中止、步数上限）；工具采用显式白名单，不执行任意 Shell 命令。
 - **评测**：文本指标（token precision/recall/F1、exact match）与检索指标（recall@k、MRR、hit rate）；`POST /evaluate` 对调用方给定的固定用例集跑可重复的检索基准，同一知识库重跑结果一致。
 - **API**：FastAPI + 自动生成 OpenAPI 文档；可选 API Key 认证与按客户端 IP 的限流（见第 3 节）。
@@ -36,6 +36,7 @@ NEURAL-LAB/
 ├── rag/
 │   ├── chunking.py
 │   ├── vector_store.py
+│   ├── embeddings.py
 │   └── retriever.py
 ├── agents/
 │   ├── tools.py
@@ -165,6 +166,8 @@ curl -X POST http://127.0.0.1:8000/retrieve \
   -H "Content-Type: application/json" \
   -d '{"query":"自注意力机制是什么","top_k":3}'
 ```
+
+融合公式为 `(1-w) * 归一化 TF-IDF + w * 余弦相似度`（`EMBEDDING_WEIGHT` 默认 0.5）；仅靠向量命中的 chunk 需余弦不低于 0.08，避免哈希碰撞带出无关结果。小型合成对照（6 篇文档、4 条查询，含 2 条词形变体查询）：纯 TF-IDF recall@3/MRR/hit 均为 0.5，融合后均为 1.0。样本极小且为合成数据，只验证机制、不能推广为质量结论；真实语料与真实 Embedding 模型的对照仍待做（provider 接口已用 mock transport 测试，未对真实服务验证）。
 
 ### 评测基准
 
@@ -409,9 +412,9 @@ pytest -q
 
 ## 6. 下一阶段建议
 
-1. 用真实 Embedding 模型替换 TF-IDF 检索基线。
+1. Embedding 融合已完成（离线哈希子词向量默认开启、OpenAI-compatible 真实模型可选接入、纯 TF-IDF 可恢复）；下一步用真实语料与真实 Embedding 模型做对照评测。
 2. 文档更新/删除与重复提交去重已完成（标题为文档标识）；规模需要时再评估专用向量数据库。
-3. Agent 结构化计划、超时、审计日志、调用预算（单次运行 + 固定窗口的次数/token/成本上限）、多步规划与并行组/条件分支已完成；预算窗口已持久化到 SQLite 且同库多实例共享；多用户认证已完成（独立密钥、用量/预算按用户隔离）；后续可做真实 Embedding。
+3. Agent 结构化计划、超时、审计日志、调用预算（单次运行 + 固定窗口的次数/token/成本上限）、多步规划与并行组/条件分支已完成；预算窗口已持久化到 SQLite 且同库多实例共享；多用户认证已完成（独立密钥、用量/预算按用户隔离）；Embedding 融合已完成（见 RAG 一节）。
 4. API Key 认证、速率限制与 Docker 非 root/healthcheck 部署配置已完成；流式输出与多用户认证已完成。
 5. 设计离线评测集，比较检索命中率、答案相关性与延迟。
 6. Provider 成本/延迟记录已完成（`GET /usage`，成本需配置 `LLM_PRICING_JSON` 真实价格）；记录已持久化到 SQLite（有界保留）；已按用户隔离汇总；后续可做按会话维度。

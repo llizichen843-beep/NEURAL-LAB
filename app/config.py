@@ -83,6 +83,25 @@ class Settings(BaseSettings):
     # zero-cost coverage. Only relevant when the matching limit is set.
     budget_unknown_token_policy: Literal["allow", "reject"] = "reject"
     budget_unknown_cost_policy: Literal["allow", "reject"] = "reject"
+    # Hybrid retrieval embeddings (see rag/embeddings.py). "hashing"
+    # (default) is a deterministic offline subword vector fused with
+    # TF-IDF -- not a neural model. "openai_compatible" calls a real
+    # embedding model at EMBEDDING_BASE_URL (default: LLM_BASE_URL)
+    # with EMBEDDING_API_KEY (default: LLM_API_KEY); EMBEDDING_MODEL
+    # is then required and startup fails without it. "none" restores
+    # the pure TF-IDF baseline exactly. Provider failures surface as
+    # errors, never a silent fallback.
+    embedding_provider: Literal["hashing", "openai_compatible", "none"] = (
+        "hashing"
+    )
+    embedding_weight: float = Field(
+        default=0.5, ge=0, le=1, allow_inf_nan=False
+    )
+    embedding_dimension: int = Field(default=384, ge=16, le=8192)
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = ""
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -130,6 +149,31 @@ class Settings(BaseSettings):
         from core.users import parse_user_keys
 
         parse_user_keys(self.api_key, self.api_users_json)
+        return self
+
+    @field_validator("embedding_provider", mode="before")
+    @classmethod
+    def _normalize_embedding_provider(cls, value):
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator(
+        "embedding_base_url", "embedding_api_key", "embedding_model",
+        mode="before",
+    )
+    @classmethod
+    def _strip_embedding_fields(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _validate_embedding_config(self):
+        if self.embedding_provider == "openai_compatible" and (
+            not self.embedding_model
+            or not (self.embedding_api_key or self.llm_api_key)
+        ):
+            raise ValueError(
+                "EMBEDDING_PROVIDER=openai_compatible 需要配置 "
+                "EMBEDDING_MODEL 与 EMBEDDING_API_KEY（或 LLM_API_KEY）"
+            )
         return self
 
     @field_validator("llm_api_key", mode="before")

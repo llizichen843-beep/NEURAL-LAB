@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
+from rag.embeddings import Embedder, EmbeddingError, cosine_similarity
+
 
 def tokenize(text: str) -> list[str]:
     # Keep Chinese character bigrams and English/numeric tokens.
@@ -28,7 +30,15 @@ class Chunk:
 
 
 class TfidfStore:
-    """Small TF-IDF baseline with optional SQLite persistence.
+    """TF-IDF store with optional embedding fusion and SQLite persistence.
+
+    Without an ``embedder`` (or with ``embedding_weight=0``) search is
+    exactly the original TF-IDF baseline. With one, the TF-IDF score
+    (max-normalized) and the embedding cosine similarity are fused
+    as ``(1-w) * tfidf + w * cosine``; embedding-only candidates
+    must clear ``embedding_min_similarity`` so hash collisions do
+    not surface unrelated chunks. Provider failures propagate as
+    ``EmbeddingError`` -- there is no silent fallback to TF-IDF.
 
     Without ``database_path`` the store remains purely in memory, preserving
     the lightweight behavior used by isolated tests and experiments. With a
@@ -36,7 +46,20 @@ class TfidfStore:
     memory and restored in ID order whenever the store is rebuilt.
     """
 
-    def __init__(self, database_path: str | Path | None = None):
+    def __init__(
+        self,
+        database_path: str | Path | None = None,
+        embedder: Embedder | None = None,
+        embedding_weight: float = 0.5,
+        embedding_min_similarity: float = 0.08,
+    ):
+        if not 0.0 <= embedding_weight <= 1.0:
+            raise ValueError("embedding_weight 必须在 0 到 1 之间")
+        if not -1.0 <= embedding_min_similarity <= 1.0:
+            raise ValueError("embedding_min_similarity 必须在 -1 到 1 之间")
+        self.embedder = embedder
+        self.embedding_weight = embedding_weight
+        self.embedding_min_similarity = embedding_min_similarity
         if isinstance(database_path, str):
             database_path = database_path.strip()
             if not database_path:
@@ -318,7 +341,7 @@ class TfidfStore:
             term for counts in documents for term in counts
         )
         total_documents = len(documents)
-        scored = []
+        tfidf_scores: dict[int, float] = {}
         for chunk, counts in zip(chunks, documents):
             score = 0.0
             for term, query_count in query_counts.items():
@@ -336,15 +359,56 @@ class TfidfStore:
                 # Mild length normalization prevents long chunks from winning
                 # merely because they contain more words.
                 score /= math.sqrt(max(1, sum(counts.values())))
-                scored.append((score, chunk))
+                tfidf_scores[chunk.chunk_id] = score
 
-        scored.sort(key=lambda item: (-item[0], item[1].chunk_id))
+        if self.embedder is None or self.embedding_weight == 0.0:
+            ranked = sorted(
+                ((score, chunk) for chunk in chunks
+                 if (score := tfidf_scores.get(chunk.chunk_id, 0.0)) > 0),
+                key=lambda item: (-item[0], item[1].chunk_id),
+            )
+            return [
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "title": chunk.title,
+                    "text": chunk.text,
+                    "score": round(score, 4),
+                    "tfidf_score": round(score, 4),
+                    "embedding_score": None,
+                    "retrieval": "tfidf",
+                }
+                for score, chunk in ranked[:top_k]
+            ]
+
+        texts = [query] + [
+            f"{chunk.title}\n{chunk.title}\n{chunk.text}" for chunk in chunks
+        ]
+        vectors = self.embedder.embed(texts)
+        if len(vectors) != len(texts):
+            raise EmbeddingError("embedding 返回数量与输入不一致")
+        query_vector, document_vectors = vectors[0], vectors[1:]
+        max_tfidf = max(tfidf_scores.values(), default=0.0)
+        weight = self.embedding_weight
+        scored = []
+        for chunk, vector in zip(chunks, document_vectors):
+            cosine = cosine_similarity(query_vector, vector)
+            tfidf = tfidf_scores.get(chunk.chunk_id, 0.0)
+            if tfidf <= 0 and cosine < self.embedding_min_similarity:
+                continue
+            normalized_tfidf = tfidf / max_tfidf if max_tfidf > 0 else 0.0
+            fused = (1 - weight) * normalized_tfidf + weight * max(0.0, cosine)
+            if fused > 0:
+                scored.append((fused, tfidf, cosine, chunk))
+        scored.sort(key=lambda item: (-item[0], item[3].chunk_id))
         return [
             {
                 "chunk_id": chunk.chunk_id,
                 "title": chunk.title,
                 "text": chunk.text,
-                "score": round(score, 4),
+                "score": round(fused, 4),
+                "tfidf_score": round(tfidf, 4),
+                "embedding_score": round(cosine, 4),
+                "retrieval": "hybrid",
             }
-            for score, chunk in scored[:top_k]
+            for fused, tfidf, cosine, chunk in scored[:top_k]
         ]

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from rag.chunking import split_text
+from rag.embeddings import build_embedder
 from rag.vector_store import TfidfStore
 
 
@@ -9,10 +10,34 @@ class KnowledgeBase:
         self,
         store: TfidfStore | None = None,
         database_path: str | Path | None = None,
+        embedding_provider: str = "hashing",
+        embedding_weight: float = 0.5,
+        embedding_dimension: int = 384,
+        embedding_base_url: str = "",
+        embedding_api_key: str = "",
+        embedding_model: str = "",
+        embedding_timeout_seconds: float = 30.0,
     ):
         if store is not None and database_path is not None:
             raise ValueError("store 与 database_path 不能同时指定")
-        self.store = store or TfidfStore(database_path=database_path)
+        if store is not None:
+            self.store = store
+        else:
+            # Default "hashing": offline subword vectors fused with
+            # TF-IDF. "none" restores the pure TF-IDF baseline;
+            # "openai_compatible" uses a real embedding model.
+            self.store = TfidfStore(
+                database_path=database_path,
+                embedder=build_embedder(
+                    provider=embedding_provider,
+                    dimension=embedding_dimension,
+                    base_url=embedding_base_url,
+                    api_key=embedding_api_key,
+                    model=embedding_model,
+                    timeout_seconds=embedding_timeout_seconds,
+                ),
+                embedding_weight=embedding_weight,
+            )
 
     def upsert_document(self, title: str, text: str) -> dict:
         """Add a document, or replace it if the title already exists.

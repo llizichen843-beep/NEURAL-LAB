@@ -11,6 +11,7 @@ from app.schemas import (
 from core.budget import BudgetExceededError
 from core.memory import ConversationMemory
 from core.model_router import build_model_router
+from rag.embeddings import EmbeddingError
 from rag.retriever import KnowledgeBase
 from agents.tools import ToolRegistry
 from agents.executor import AgentExecutor, AgentTimeoutError
@@ -32,7 +33,16 @@ app.add_middleware(
 )
 
 memory = ConversationMemory(settings.database_path)
-knowledge_base = KnowledgeBase(database_path=settings.database_path)
+knowledge_base = KnowledgeBase(
+    database_path=settings.database_path,
+    embedding_provider=settings.embedding_provider,
+    embedding_weight=settings.embedding_weight,
+    embedding_dimension=settings.embedding_dimension,
+    embedding_base_url=settings.embedding_base_url or settings.llm_base_url,
+    embedding_api_key=settings.embedding_api_key or settings.llm_api_key,
+    embedding_model=settings.embedding_model,
+    embedding_timeout_seconds=settings.embedding_timeout_seconds,
+)
 try:
     model_router = build_model_router(settings)
 except ValueError as exc:
@@ -185,6 +195,10 @@ async def retrieve(request: RetrieveRequest):
         results = knowledge_base.search(request.query, request.top_k)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EmbeddingError as exc:
+        # Explicit failure, no silent TF-IDF fallback; the message
+        # carries no key or upstream body (see rag/embeddings.py).
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"query": request.query, "results": results}
 
 

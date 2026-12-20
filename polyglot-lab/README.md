@@ -44,6 +44,8 @@ python3 python/engine.py data/corpus.tsv "检索增强生成为什么能减少�
 bun run typescript/engine.ts data/corpus.tsv "Rust 内存安全"
 make -C cpp engine && ./cpp/engine data/corpus.tsv "浏览器中运行 C++"
 make -C cpp wasm && node cpp/wasm_test.mjs
+# 浏览器演示（WASM 打分 + JS 分词/索引，见 web/README.md）
+python3 -m http.server 8000 --directory .  # 打开 http://localhost:8000/web/
 (cd go && go run . ../data/corpus.tsv "goroutine 并发")
 (cd rust && cargo run --release -- ../data/corpus.tsv "静态类型前端")
 ```
@@ -62,6 +64,7 @@ spec/SPEC.md          唯一规格
 data/                 共享语料与黄金查询集
 python/ typescript/   各语言实现与测试
 cpp/ go/ rust/
+web/                  WASM 浏览器搜索演示（search.js 与页面共用逻辑）
 tools/conformance.py  跨语言一致性验证
 tools/benchmark.py    性能基准
 docs/WORK_REPORT.md   工作报告与实测结果

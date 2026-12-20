@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Polyglot Lab · WASM 浏览器搜索演示</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; line-height: 1.6; }
+  form { display: flex; gap: .5rem; }
+  input { flex: 1; padding: .5rem; font-size: 1rem; }
+  button { padding: .5rem 1rem; font-size: 1rem; }
+  #status { color: #555; font-size: .9rem; }
+  li { margin: .75rem 0; }
+  .score { color: #555; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Polyglot Lab · WASM 浏览器搜索演示</h1>
+<p>同一份 BM25 规格（<code>spec/SPEC.md</code>）：分词与索引在 JavaScript 中完成，
+每词打分调用 C++ 编译的 WebAssembly 导出函数 <code>bm25_term_score</code>
+（<code>cpp/engine.wasm</code>）。语料为共享的 <code>data/corpus.tsv</code>。</p>
+<p id="status">加载中…</p>
+<form id="search-form">
+  <input id="query" type="search" value="浏览器中运行 C++" aria-label="查询">
+  <button type="submit">搜索</button>
+</form>
+<ol id="results"></ol>
+
+<script type="module">
+import { search, jsTermScore } from "./search.js";
+
+const status = document.getElementById("status");
+const resultsEl = document.getElementById("results");
+let corpusText = null;
+let termScore = jsTermScore;
+let scorerLabel = "JavaScript fallback（engine.wasm 未加载，打分公式相同但不是 WASM）";
+
+async function init() {
+  try {
+    const corpusResp = await fetch("../data/corpus.tsv");
+    if (!corpusResp.ok) throw new Error(`corpus HTTP ${corpusResp.status}`);
+    corpusText = await corpusResp.text();
+  } catch (err) {
+    status.textContent = `语料加载失败：${err.message}。请通过本地 HTTP 服务打开本页（见 web/README.md），不要用 file://。`;
+    return;
+  }
+  try {
+    const wasmResp = await fetch("../cpp/engine.wasm");
+    if (!wasmResp.ok) throw new Error(`wasm HTTP ${wasmResp.status}`);
+    const { instance } = await WebAssembly.instantiate(await wasmResp.arrayBuffer(), {});
+    if (typeof instance.exports.bm25_term_score !== "function") {
+      throw new Error("engine.wasm 未导出 bm25_term_score");
+    }
+    termScore = instance.exports.bm25_term_score;
+    scorerLabel = "C++ WebAssembly（cpp/engine.wasm）";
+  } catch (err) {
+    // Keep the labelled JS fallback; never claim WASM is running.
+    scorerLabel = `JavaScript fallback（engine.wasm 加载失败：${err.message}）`;
+  }
+  status.textContent = `打分器：${scorerLabel}`;
+  runSearch();
+}
+
+function runSearch() {
+  if (corpusText === null) return;
+  const query = document.getElementById("query").value;
+  const results = search(corpusText, query, 5, termScore);
+  resultsEl.replaceChildren(...results.map((r) => {
+    const li = document.createElement("li");
+    const head = document.createElement("strong");
+    head.textContent = `${r.id} · ${r.title}`;
+    const score = document.createElement("span");
+    score.className = "score";
+    score.textContent = ` ${r.score.toFixed(6)}`;
+    const body = document.createElement("div");
+    body.textContent = r.text;
+    li.append(head, score, body);
+    return li;
+  }));
+  if (results.length === 0) {
+    const li = document.createElement("li");
+    li.textContent = "无结果（score > 0 的文档为空）。";
+    resultsEl.append(li);
+  }
+}
+
+document.getElementById("search-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  runSearch();
+});
+init();
+</script>
+</body>
+</html>

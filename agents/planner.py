@@ -388,6 +388,25 @@ _KNOWLEDGE_PATTERNS = (
     re.compile(r"^搜索知识库\s*[:：]?\s*(.+)$"),
     re.compile(r"^search\s+knowledge(?:\s+|\s*[:：]\s*)(.+)$", re.IGNORECASE),
 )
+_TEXT_STATS_PATTERNS = (
+    re.compile(r"^统计文本\s*[:：]\s*(.+)$", re.DOTALL),
+    re.compile(r"^text\s+stats\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL),
+)
+_UNIT_CONVERT_PATTERNS = (
+    re.compile(r"^换算\s*[:：]?\s*(.+)$"),
+    re.compile(r"^convert(?:\s+|\s*[:：]\s*)(.+)$", re.IGNORECASE),
+)
+_DATE_DIFF_PATTERNS = (
+    re.compile(r"^日期差\s*[:：]?\s*(.+)$"),
+    re.compile(r"^date\s+diff(?:\s+|\s*[:：]\s*)(.+)$", re.IGNORECASE),
+)
+# (patterns, tool name, explanation) tried in order after calculator
+# and knowledge search; all are side-effect-free allowlisted tools.
+_EXTRA_TOOL_PATTERNS = (
+    (_TEXT_STATS_PATTERNS, "text_stats", "检测到文本统计任务，选择文本统计工具。"),
+    (_UNIT_CONVERT_PATTERNS, "unit_convert", "检测到单位换算任务，选择单位换算工具。"),
+    (_DATE_DIFF_PATTERNS, "date_diff", "检测到日期计算任务，选择日期工具。"),
+)
 # Explicit chain separator for multi-step tasks, e.g.
 # "计算 12*8 -> 计算 {{step-1.result}} + 4". Spaces on both sides are
 # required so a bare "->" inside a single task stays ordinary text.
@@ -419,6 +438,19 @@ def _plan_segment(segment: str, step_id: str) -> PlanStep:
                 explanation="检测到知识检索任务，选择知识库检索工具。",
                 depends_on=referenced_step_ids(argument),
             )
+    for patterns, tool_name, explanation in _EXTRA_TOOL_PATTERNS:
+        for pattern in patterns:
+            match = pattern.match(segment)
+            if match and match.group(1).strip():
+                argument = match.group(1).strip()
+                return PlanStep(
+                    step_id=step_id,
+                    kind=StepKind.TOOL,
+                    tool_name=tool_name,
+                    argument=argument,
+                    explanation=explanation,
+                    depends_on=referenced_step_ids(argument),
+                )
     return PlanStep(
         step_id=step_id,
         kind=StepKind.MODEL,

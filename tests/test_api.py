@@ -13,7 +13,7 @@ def test_health():
 def test_tools_are_allowlisted():
     response = client.get("/tools")
     assert response.status_code == 200
-    assert response.json()["allowed_tools"] == ["calculator", "knowledge_search"]
+    assert response.json()["allowed_tools"] == ["calculator", "date_diff", "knowledge_search", "text_stats", "unit_convert"]
 
 
 def test_agent_calculator():

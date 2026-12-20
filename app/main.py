@@ -1,6 +1,6 @@
 import json
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from app.config import get_settings
 from app.security import ApiSecurityMiddleware, FixedWindowRateLimiter
@@ -89,7 +89,7 @@ def _chat_prompt(request: ChatRequest) -> str:
 
 
 @app.post("/chat", response_model=None)
-async def chat(request: ChatRequest):
+async def chat(request: ChatRequest, http_request: Request):
     """Chat; ``stream=true`` returns SSE, otherwise the original JSON.
 
     SSE events: ``start`` (streaming=native|simulated, provider,
@@ -99,12 +99,14 @@ async def chat(request: ChatRequest):
     The exchange is persisted only on ``done`` -- provider errors,
     budget aborts and client disconnects leave no orphan messages.
     """
+    user_id = getattr(http_request.state, "user_id", "local")
     prompt = _chat_prompt(request)
     if request.stream:
         async def events():
             async for event in model_router.generate_stream(
                 prompt,
                 system="你是 NEURAL-LAB 的 AI 研究助理。回答准确、清楚；不知道时明确说明。",
+                user_id=user_id,
             ):
                 if event["type"] == "done":
                     memory.add_many(
@@ -123,6 +125,7 @@ async def chat(request: ChatRequest):
         answer = await model_router.generate(
             prompt,
             system="你是 NEURAL-LAB 的 AI 研究助理。回答准确、清楚；不知道时明确说明。",
+            user_id=user_id,
         )
     except BudgetExceededError as exc:
         raise _budget_http_error(exc) from exc
@@ -186,14 +189,17 @@ async def retrieve(request: RetrieveRequest):
 
 
 @app.post("/agent")
-async def run_agent(request: AgentRequest):
+async def run_agent(request: AgentRequest, http_request: Request):
     try:
         steps = (
             [step.model_dump() for step in request.steps]
             if request.steps is not None
             else None
         )
-        return await agent.run(request.task, steps=steps)
+        return await agent.run(
+            request.task, steps=steps,
+            user_id=getattr(http_request.state, "user_id", "local"),
+        )
     except BudgetExceededError as exc:
         raise _budget_http_error(exc) from exc
     except AgentTimeoutError as exc:
@@ -208,7 +214,7 @@ async def run_agent(request: AgentRequest):
 
 
 @app.get("/usage")
-async def usage():
+async def usage(http_request: Request):
     """Provider call latency/token/cost summary (see core/usage.py).
 
     Content-free aggregates only: no prompt/response text, no keys.
@@ -219,7 +225,11 @@ async def usage():
     Records and window state persist in ``DATABASE_PATH`` across
     restarts (``persistent`` flags say so explicitly).
     """
-    return model_router.usage_summary()
+    # Per-user isolation: each caller sees only their own usage and
+    # budget window (local mode: the single local user).
+    return model_router.usage_summary(
+        user_id=getattr(http_request.state, "user_id", "local")
+    )
 
 
 @app.get("/tools")

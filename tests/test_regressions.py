@@ -111,7 +111,7 @@ def test_empty_evaluation_inputs_are_a_perfect_match():
 def test_chat_does_not_duplicate_current_message(monkeypatch):
     prompts = []
 
-    async def fake_generate(prompt, system=None):
+    async def fake_generate(prompt, system=None, user_id=None):
         prompts.append(prompt)
         return f"回复{len(prompts)}"
 
@@ -134,7 +134,7 @@ def test_chat_does_not_duplicate_current_message(monkeypatch):
 
 
 def test_failed_chat_does_not_persist_orphan_user_message(monkeypatch):
-    async def failing_generate(prompt, system=None):
+    async def failing_generate(prompt, system=None, user_id=None):
         raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(main.model_router, "generate", failing_generate)
@@ -149,7 +149,7 @@ def test_failed_chat_does_not_persist_orphan_user_message(monkeypatch):
 
 
 def test_agent_provider_failure_returns_502(monkeypatch):
-    async def failing_generate(prompt, system=None):
+    async def failing_generate(prompt, system=None, user_id=None):
         raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(main.model_router, "generate", failing_generate)

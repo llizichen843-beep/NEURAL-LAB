@@ -90,7 +90,7 @@ def test_usage_table_stores_no_content_columns(tmp_path):
         "id", "provider", "model", "duration_ms", "success", "error_type",
         "prompt_chars", "response_chars", "has_token_usage",
         "prompt_tokens", "completion_tokens", "total_tokens",
-        "estimated_cost", "cost_currency", "recorded_at",
+        "estimated_cost", "cost_currency", "recorded_at", "user_id",
     }
     assert row == (7,)
 
@@ -378,7 +378,7 @@ def test_old_database_gains_tables_without_touching_existing_data(tmp_path):
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
         }
-    assert {"usage_records", "budget_window_state"} <= tables
+    assert {"usage_records", "budget_window_state_by_user"} <= tables
     assert UsageRecorder(database_path=db).summary()["total_calls"] == 1
 
 
@@ -414,7 +414,7 @@ def test_unconfigured_guard_does_not_anchor_window(tmp_path):
     idle.status()
     with sqlite3.connect(db) as conn:
         assert conn.execute(
-            "SELECT COUNT(*) FROM budget_window_state"
+            "SELECT COUNT(*) FROM budget_window_state_by_user"
         ).fetchone()[0] == 0
     # Enabling limits later anchors the window at that start, not at
     # the earlier unconfigured run.

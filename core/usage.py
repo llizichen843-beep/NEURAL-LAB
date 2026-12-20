@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.db import SqliteDatabase, normalize_database_path
+from core.identity import LOCAL_USER_ID
 
 
 @dataclass(frozen=True)
@@ -201,6 +202,9 @@ class ModelCallRecord:
     estimated_cost: float | None
     cost_currency: str | None
     recorded_at: float
+    # Authenticated caller (core/users.py); "local" in no-auth mode.
+    # A user id is an operator-chosen name, never a key.
+    user_id: str = LOCAL_USER_ID
 
 
 _USAGE_TABLE = """
@@ -219,7 +223,8 @@ CREATE TABLE IF NOT EXISTS usage_records (
     total_tokens INTEGER CHECK (total_tokens IS NULL OR total_tokens >= 0),
     estimated_cost REAL CHECK (estimated_cost IS NULL OR estimated_cost >= 0),
     cost_currency TEXT,
-    recorded_at REAL NOT NULL
+    recorded_at REAL NOT NULL,
+    user_id TEXT NOT NULL DEFAULT 'local'
 )
 """
 
@@ -229,14 +234,14 @@ _INSERT_USAGE = """
 INSERT INTO usage_records (
     provider, model, duration_ms, success, error_type, prompt_chars,
     response_chars, has_token_usage, prompt_tokens, completion_tokens,
-    total_tokens, estimated_cost, cost_currency, recorded_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    total_tokens, estimated_cost, cost_currency, recorded_at, user_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 _SELECT_USAGE = """
 SELECT provider, model, duration_ms, success, error_type, prompt_chars,
        response_chars, has_token_usage, prompt_tokens, completion_tokens,
-       total_tokens, estimated_cost, cost_currency, recorded_at
+       total_tokens, estimated_cost, cost_currency, recorded_at, user_id
 FROM usage_records ORDER BY id DESC LIMIT ?
 """
 
@@ -268,6 +273,19 @@ class UsageRecorder:
             # existing memory/knowledge tables are untouched.
             with self._db.connection(write=True) as conn:
                 conn.execute(_USAGE_TABLE)
+                # Pre-multi-user databases lack user_id; existing rows
+                # belong to the local user by definition.
+                columns = {
+                    row[1]
+                    for row in conn.execute(
+                        "PRAGMA table_info(usage_records)"
+                    ).fetchall()
+                }
+                if "user_id" not in columns:
+                    conn.execute(
+                        "ALTER TABLE usage_records ADD COLUMN user_id "
+                        "TEXT NOT NULL DEFAULT 'local'"
+                    )
                 self._prune_locked(conn)
                 self._records = deque(
                     self._load_locked(conn), maxlen=max_records
@@ -295,7 +313,7 @@ class UsageRecorder:
             provider, model, duration_ms, success, error_type,
             prompt_chars, response_chars, has_token_usage,
             prompt_tokens, completion_tokens, total_tokens,
-            estimated_cost, cost_currency, recorded_at,
+            estimated_cost, cost_currency, recorded_at, user_id,
         ) = row
         return ModelCallRecord(
             provider=provider,
@@ -317,6 +335,7 @@ class UsageRecorder:
             estimated_cost=estimated_cost,
             cost_currency=cost_currency,
             recorded_at=recorded_at,
+            user_id=user_id,
         )
 
     @staticmethod
@@ -337,6 +356,7 @@ class UsageRecorder:
             record.estimated_cost,
             record.cost_currency,
             record.recorded_at,
+            record.user_id,
         )
 
     def record(
@@ -350,6 +370,7 @@ class UsageRecorder:
         prompt_chars: int = 0,
         response_chars: int | None = None,
         usage: TokenUsage | None = None,
+        user_id: str = LOCAL_USER_ID,
     ) -> ModelCallRecord:
         price = self.price_table.lookup(provider, model)
         cost = price.cost(usage) if price is not None else None
@@ -365,6 +386,7 @@ class UsageRecorder:
             estimated_cost=cost,
             cost_currency=price.currency if cost is not None else None,
             recorded_at=time.time(),
+            user_id=user_id or LOCAL_USER_ID,
         )
         with self._lock:
             if self._db is not None:
@@ -396,7 +418,7 @@ class UsageRecorder:
                     conn.execute("DELETE FROM usage_records")
             self._records.clear()
 
-    def summary(self) -> dict:
+    def summary(self, user_id: str | None = None) -> dict:
         """Aggregate retained records by provider/model.
 
         Token totals sum only provider-reported counts;
@@ -409,6 +431,9 @@ class UsageRecorder:
         currencies -- see ``known_cost_by_currency`` then).
         """
         records = self.records()
+        if user_id is not None:
+            # Per-user isolation: a caller sees only their own calls.
+            records = [r for r in records if r.user_id == user_id]
         groups: dict[tuple[str, str], dict] = {}
         for record in records:
             group = groups.setdefault(
@@ -475,6 +500,7 @@ class UsageRecorder:
                 }
             )
         return {
+            "user_id": user_id,
             "total_calls": len(records),
             "retained_records": len(records),
             "max_records": self.max_records,

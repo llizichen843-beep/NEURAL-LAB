@@ -61,7 +61,7 @@ class NativeProvider(LLMProvider):
     def __init__(self, fail=False):
         self.fail = fail
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         return "unused"
 
     async def stream(self, prompt, system=None):

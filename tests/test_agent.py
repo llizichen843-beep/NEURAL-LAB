@@ -33,7 +33,7 @@ class _FakeRouter:
         self.answer = answer
         self.delay = delay
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         if self.delay:
             await asyncio.sleep(self.delay)
         return self.answer
@@ -168,7 +168,7 @@ def test_agent_api_returns_structured_steps():
 
 
 def test_agent_api_model_timeout_returns_504(monkeypatch):
-    async def slow_generate(prompt, system=None):
+    async def slow_generate(prompt, system=None, user_id=None):
         await asyncio.sleep(0.5)
         return "late"
 

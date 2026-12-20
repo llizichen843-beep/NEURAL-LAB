@@ -39,7 +39,7 @@ class _ConcurrencyRouter:
         self.active = 0
         self.max_active = 0
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         self.prompts.append(prompt)
         self.active += 1
         self.max_active = max(self.max_active, self.active)
@@ -148,7 +148,7 @@ class _CountingProvider(LLMProvider):
         self.usage = usage
         self.calls = 0
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         return "回答"
 
     async def generate_detailed(self, prompt, system=None):

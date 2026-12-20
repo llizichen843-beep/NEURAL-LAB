@@ -39,7 +39,7 @@ class _CountingProvider(LLMProvider):
         self.text = text
         self.calls = 0
 
-    async def generate(self, prompt, system=None):
+    async def generate(self, prompt, system=None, user_id=None):
         return self.text
 
     async def generate_detailed(self, prompt, system=None):
@@ -310,7 +310,7 @@ def test_failed_call_counts_and_tallies_unknown():
         name = "fake"
         model = "fake-model"
 
-        async def generate(self, prompt, system=None):
+        async def generate(self, prompt, system=None, user_id=None):
             raise RuntimeError("upstream down")
 
     router = _router(

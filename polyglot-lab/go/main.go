@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -25,7 +24,12 @@ func tokenize(text string) []string {
 	for i := 0; i < len(runes); {
 		r := runes[i]
 		switch {
-		case unicode.IsLetter(r) && r < 128 || unicode.IsDigit(r):
+		// Spec: only [a-z0-9] runs are tokens; everything else (including
+		// non-ASCII digits such as '５' or '٣', for which unicode.IsDigit
+		// is true) is a separator. The case predicate must match the
+		// inner loop exactly, otherwise i never advances and tokenize
+		// loops forever appending empty tokens.
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
 			start := i
 			for i < len(runes) && ((runes[i] >= 'a' && runes[i] <= 'z') ||
 				(runes[i] >= '0' && runes[i] <= '9')) {

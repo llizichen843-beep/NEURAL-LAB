@@ -57,7 +57,8 @@ export function search(corpusPath: string, query: string, topK = 5): Array<[stri
     if (score > 0) results.push([doc.id, score]);
   }
   results.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
-  return results.slice(0, topK);
+  // Spec: topK <= 0 means no results; slice(0, -1) would drop from the end.
+  return results.slice(0, Math.max(topK, 0));
 }
 
 const args = process.argv.slice(2);

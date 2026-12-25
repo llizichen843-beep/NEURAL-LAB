@@ -157,7 +157,8 @@ func buildIndexConcurrent(raws []rawDocument, workers int) index {
 }
 
 func searchIndex(idx index, query string, topK int) []result {
-	if len(idx.docs) == 0 {
+	// Spec: topK <= 0 means no results (and must not panic on slicing).
+	if topK <= 0 || len(idx.docs) == 0 {
 		return nil
 	}
 	seen := map[string]bool{}

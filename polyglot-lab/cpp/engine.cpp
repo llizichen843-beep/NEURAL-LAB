@@ -11,7 +11,9 @@ extern "C" double bm25_term_score(double idf, int tf, int doc_len, double avg_le
 #else
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -94,7 +96,12 @@ int main(int argc, char** argv) {
         std::cerr << "usage: engine <corpus.tsv> <query> [top_k]\n";
         return 2;
     }
-    int topK = argc > 3 ? std::stoi(argv[3]) : 5;
+    // Spec: top_k <= 0 means no results; a value too large for int clamps
+    // to INT_MAX (all matches) instead of throwing std::out_of_range.
+    // strtoll already clamps on overflow; clamp again to int range.
+    long long parsed = argc > 3 ? std::strtoll(argv[3], nullptr, 10) : 5;
+    int topK = static_cast<int>(
+        parsed > INT_MAX ? INT_MAX : (parsed < INT_MIN ? INT_MIN : parsed));
     std::ifstream in(argv[1]);
     if (!in) {
         std::cerr << "cannot open corpus: " << argv[1] << "\n";

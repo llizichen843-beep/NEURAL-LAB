@@ -65,7 +65,9 @@ def search(corpus_path: str, query: str, top_k: int = 5) -> list[tuple[str, floa
         if score > 0:
             results.append((doc_id, score))
     results.sort(key=lambda item: (-item[1], item[0]))
-    return results[:top_k]
+    # Spec: top_k <= 0 means no results. Clamp instead of slicing with a
+    # negative index, which would silently drop results from the end.
+    return results[: max(top_k, 0)]
 
 
 def main(argv: list[str]) -> int:

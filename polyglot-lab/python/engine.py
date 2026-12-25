@@ -44,14 +44,23 @@ def search(corpus_path: str, query: str, top_k: int = 5) -> list[tuple[str, floa
     for _, counts, _ in documents:
         df.update(counts.keys())
     total = len(documents)
+    # Tokenise the query and compute each term's IDF once, not once per
+    # document: neither depends on the document being scored. Term order
+    # (sorted unique terms) and the score arithmetic are unchanged, so
+    # rankings and scores are identical to the per-document version.
+    query_terms = sorted(set(tokenize(query)))
+    idf_by_term = {
+        term: math.log(1 + (total - df[term] + 0.5) / (df[term] + 0.5))
+        for term in query_terms
+    }
     results: list[tuple[str, float]] = []
     for doc_id, counts, length in documents:
         score = 0.0
-        for term in sorted(set(tokenize(query))):
+        for term in query_terms:
             tf = counts.get(term, 0)
             if not tf:
                 continue
-            idf = math.log(1 + (total - df[term] + 0.5) / (df[term] + 0.5))
+            idf = idf_by_term[term]
             score += idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * length / avg_len))
         if score > 0:
             results.append((doc_id, score))

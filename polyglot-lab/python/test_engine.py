@@ -1,6 +1,8 @@
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import engine
 from engine import search, tokenize
 
 CORPUS = str(Path(__file__).resolve().parent.parent / "data" / "corpus.tsv")
@@ -13,6 +15,27 @@ class EngineTests(unittest.TestCase):
 
     def test_top_hit(self):
         self.assertEqual(search(CORPUS, "Rust 内存安全")[0][0], "rust")
+
+    def test_query_tokenised_once_not_per_document(self):
+        # Regression: search() used to re-tokenise (and re-sort) the query
+        # inside the per-document loop -- once per corpus document.
+        query = "Rust 内存安全"
+        with mock.patch.object(
+            engine, "tokenize", wraps=engine.tokenize
+        ) as counting:
+            results = search(CORPUS, query)
+        query_calls = [
+            call for call in counting.call_args_list if call.args == (query,)
+        ]
+        self.assertEqual(len(query_calls), 1)
+        self.assertEqual(results[0][0], "rust")
+
+    def test_scores_unchanged_and_duplicate_terms_count_once(self):
+        results = search(CORPUS, "Rust 内存安全")
+        self.assertEqual(results[0][0], "rust")
+        self.assertAlmostEqual(results[0][1], 17.768258071731456, places=12)
+        # Unique query terms only (spec): repeating a term changes nothing.
+        self.assertEqual(search(CORPUS, "Rust Rust 内存安全 内存安全"), results)
 
 
 if __name__ == "__main__":

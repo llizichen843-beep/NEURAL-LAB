@@ -17,6 +17,15 @@
 - **调用预算**：可为单次运行（一次 Agent 运行的全部模型步，或一次 `/chat`）与可配置固定窗口分别设置调用次数 / token / 成本上限，超限返回可区分的 `429`（`detail.code="budget_exceeded"`）；用量未知时默认 fail-closed，绝不把未知当作零成本计入预算（见「调用预算」一节）。
 - **测试**：pytest 单元测试。
 
+## 演示
+
+真实终端输出捕获（Embedding 对照 + Polyglot BM25 黄金查询 +
+WASM 打分器校验，非浏览器截图）见
+[`docs/demo/`](docs/demo/README.md)，可由
+`python scripts/capture_demo.py` 离线复现。版本标签/Release
+准备（建议 `v0.1.0`，尚未打标签）见
+[`docs/RELEASE_PREP.md`](docs/RELEASE_PREP.md)。
+
 ## 项目结构
 
 ```text

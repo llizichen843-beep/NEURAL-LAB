@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1047" height="680" viewBox="0 0 1047 680" role="img" aria-label="NEURAL-LAB demo terminal output (rendering of real captured output, not a browser screenshot)">
+<title>NEURAL-LAB demo output — rendering of real captured terminal output, not a browser screenshot</title>
+<rect width="1047" height="680" rx="8" fill="#111827"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#e5e7eb">
+<text x="16" y="29" xml:space="preserve">NEURAL-LAB demo capture (real terminal output, not a screenshot)</text>
+<text x="16" y="47" xml:space="preserve">date: 2026-12-25  base commit: a4dc81b</text>
+<text x="16" y="65" xml:space="preserve">offline: no API key, no network; synthetic data labelled as such</text>
+<text x="16" y="83" xml:space="preserve"></text>
+<text x="16" y="101" xml:space="preserve">$ python -m evaluation.embedding_benchmark \</text>
+<text x="16" y="119" xml:space="preserve">    --dataset evaluation/data/embedding_synthetic.json</text>
+<text x="16" y="137" xml:space="preserve"></text>
+<text x="16" y="155" xml:space="preserve"># Embedding 对照报告</text>
+<text x="16" y="173" xml:space="preserve"></text>
+<text x="16" y="191" xml:space="preserve">- 数据来源: synthetic-bundled (8 docs / 6 cases, mechanism check only, not a quality claim)</text>
+<text x="16" y="209" xml:space="preserve">- 文档 8 篇，用例 6 条，top_k=3，embedding_weight=0.5</text>
+<text x="16" y="227" xml:space="preserve">- 基线: tfidf</text>
+<text x="16" y="245" xml:space="preserve"></text>
+<text x="16" y="263" xml:space="preserve">| provider | recall@3 | MRR | hit_rate | Δrecall | ΔMRR | Δhit |</text>
+<text x="16" y="281" xml:space="preserve">|---|---|---|---|---|---|---|</text>
+<text x="16" y="299" xml:space="preserve">| tfidf | 0.3333 | 0.3333 | 0.3333 | +0.0000 | +0.0000 | +0.0000 |</text>
+<text x="16" y="317" xml:space="preserve">| hashing | 1.0000 | 1.0000 | 1.0000 | +0.6667 | +0.6667 | +0.6667 |</text>
+<text x="16" y="335" xml:space="preserve"></text>
+<text x="16" y="353" xml:space="preserve">&gt; 合成/小样本数据只验证机制，不能推广为检索质量结论；hashing 是离线子词向量、不是神经语义模型；真实语料与真实模型结论须以真实数据集复跑为准。</text>
+<text x="16" y="371" xml:space="preserve"></text>
+<text x="16" y="389" xml:space="preserve">$ # Polyglot BM25 reference engine, golden queries</text>
+<text x="16" y="407" xml:space="preserve">$ # (same corpus/queries as polyglot-lab/web/ browser demo)</text>
+<text x="16" y="425" xml:space="preserve">query='检索增强生成为什么能减少幻觉' top1=rag [OK]  rag=40.5423, rust=6.4030, eval=6.1752</text>
+<text x="16" y="443" xml:space="preserve">query='BM25 如何排序' top1=bm25 [OK]  bm25=13.9331</text>
+<text x="16" y="461" xml:space="preserve">query='Rust 内存安全' top1=rust [OK]  rust=17.7683, wasm=1.9192</text>
+<text x="16" y="479" xml:space="preserve">query='浏览器中运行 C++' top1=wasm [OK]  wasm=26.0720, python=1.7465, bm25=1.2381</text>
+<text x="16" y="497" xml:space="preserve">query='如何评估检索质量' top1=eval [OK]  eval=22.3296, rag=6.1647, python=5.2394</text>
+<text x="16" y="515" xml:space="preserve">query='文档分块重叠' top1=chunk [OK]  chunk=24.5695, bm25=5.0487, tfidf=3.6924</text>
+<text x="16" y="533" xml:space="preserve">query='goroutine 并发' top1=golang [OK]  golang=13.0206, chunk=1.5555</text>
+<text x="16" y="551" xml:space="preserve">query='静态类型前端' top1=typescript [OK]  typescript=25.3038, python=2.8360, rag=1.3840</text>
+<text x="16" y="569" xml:space="preserve"></text>
+<text x="16" y="587" xml:space="preserve">$ node polyglot-lab/cpp/wasm_test.mjs</text>
+<text x="16" y="605" xml:space="preserve">WASM bm25_term_score OK (2.011494)</text>
+<text x="16" y="623" xml:space="preserve"></text>
+<text x="16" y="641" xml:space="preserve">Browser page polyglot-lab/web/ was NOT rendered for this capture;</text>
+<text x="16" y="659" xml:space="preserve">see docs/demo/README.md for how to run and screenshot it for real.</text>
+</g>
+</svg>

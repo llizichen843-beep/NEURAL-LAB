@@ -1,0 +1,36 @@
+NEURAL-LAB demo capture (real terminal output, not a screenshot)
+date: 2026-12-25  base commit: a4dc81b
+offline: no API key, no network; synthetic data labelled as such
+
+$ python -m evaluation.embedding_benchmark \
+    --dataset evaluation/data/embedding_synthetic.json
+
+# Embedding 对照报告
+
+- 数据来源: synthetic-bundled (8 docs / 6 cases, mechanism check only, not a quality claim)
+- 文档 8 篇，用例 6 条，top_k=3，embedding_weight=0.5
+- 基线: tfidf
+
+| provider | recall@3 | MRR | hit_rate | Δrecall | ΔMRR | Δhit |
+|---|---|---|---|---|---|---|
+| tfidf | 0.3333 | 0.3333 | 0.3333 | +0.0000 | +0.0000 | +0.0000 |
+| hashing | 1.0000 | 1.0000 | 1.0000 | +0.6667 | +0.6667 | +0.6667 |
+
+> 合成/小样本数据只验证机制，不能推广为检索质量结论；hashing 是离线子词向量、不是神经语义模型；真实语料与真实模型结论须以真实数据集复跑为准。
+
+$ # Polyglot BM25 reference engine, golden queries
+$ # (same corpus/queries as polyglot-lab/web/ browser demo)
+query='检索增强生成为什么能减少幻觉' top1=rag [OK]  rag=40.5423, rust=6.4030, eval=6.1752
+query='BM25 如何排序' top1=bm25 [OK]  bm25=13.9331
+query='Rust 内存安全' top1=rust [OK]  rust=17.7683, wasm=1.9192
+query='浏览器中运行 C++' top1=wasm [OK]  wasm=26.0720, python=1.7465, bm25=1.2381
+query='如何评估检索质量' top1=eval [OK]  eval=22.3296, rag=6.1647, python=5.2394
+query='文档分块重叠' top1=chunk [OK]  chunk=24.5695, bm25=5.0487, tfidf=3.6924
+query='goroutine 并发' top1=golang [OK]  golang=13.0206, chunk=1.5555
+query='静态类型前端' top1=typescript [OK]  typescript=25.3038, python=2.8360, rag=1.3840
+
+$ node polyglot-lab/cpp/wasm_test.mjs
+WASM bm25_term_score OK (2.011494)
+
+Browser page polyglot-lab/web/ was NOT rendered for this capture;
+see docs/demo/README.md for how to run and screenshot it for real.

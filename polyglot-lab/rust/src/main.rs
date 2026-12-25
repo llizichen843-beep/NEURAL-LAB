@@ -120,13 +120,36 @@ fn search(corpus_path: &str, query: &str, top_k: usize) -> Vec<(String, f64)> {
     results
 }
 
+/// Parse the optional top_k argument per spec: missing or non-numeric
+/// keeps the historical default of 5; a negative value (however large)
+/// means no results; a positive value too large for usize clamps to
+/// usize::MAX (i.e. all matches) instead of falling back to the default.
+fn parse_top_k(arg: Option<&str>) -> usize {
+    let Some(arg) = arg else { return 5 };
+    if let Ok(value) = arg.parse::<i64>() {
+        return value.max(0) as usize;
+    }
+    // Out of i64 range: only a plain signed integer string clamps;
+    // anything else is non-numeric and keeps the default.
+    let digits = arg.strip_prefix(['+', '-']).unwrap_or(arg);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        if arg.starts_with('-') {
+            0
+        } else {
+            usize::MAX
+        }
+    } else {
+        5
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!("usage: engine <corpus.tsv> <query> [top_k]");
         exit(2);
     }
-    let top_k = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(5);
+    let top_k = parse_top_k(args.get(3).map(String::as_str));
     for (id, score) in search(&args[1], &args[2], top_k) {
         println!("{id}\t{score:.6}");
     }
@@ -139,6 +162,22 @@ mod tests {
     #[test]
     fn tokenizes_chinese_bigrams() {
         assert!(tokenize("知识库 RAG").contains(&"知识".to_string()));
+    }
+
+    #[test]
+    fn top_k_boundaries() {
+        assert_eq!(parse_top_k(None), 5);
+        assert_eq!(parse_top_k(Some("3")), 3);
+        assert_eq!(parse_top_k(Some("0")), 0);
+        assert_eq!(parse_top_k(Some("-1")), 0);
+        assert_eq!(parse_top_k(Some("-99999999999999999999999")), 0);
+        assert_eq!(parse_top_k(Some("99999999999999999999999")), usize::MAX);
+        assert_eq!(parse_top_k(Some("abc")), 5);
+        // top_k = 0 returns nothing; a huge top_k returns every match.
+        assert!(search("../data/corpus.tsv", "检索", 0).is_empty());
+        let all = search("../data/corpus.tsv", "检索", usize::MAX);
+        assert_eq!(all, search("../data/corpus.tsv", "检索", 1000));
+        assert!(!all.is_empty());
     }
 
     #[test]

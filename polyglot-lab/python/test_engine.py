@@ -30,6 +30,16 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(query_calls), 1)
         self.assertEqual(results[0][0], "rust")
 
+    def test_top_k_boundaries(self):
+        # Spec: top_k <= 0 means no results (never slice from the end);
+        # a huge top_k returns every match.
+        self.assertEqual(search(CORPUS, "检索", 0), [])
+        self.assertEqual(search(CORPUS, "检索", -1), [])
+        self.assertEqual(search(CORPUS, "检索", -100), [])
+        all_results = search(CORPUS, "检索", 100000)
+        self.assertTrue(all_results)
+        self.assertEqual(search(CORPUS, "检索", 10**30), all_results)
+
     def test_scores_unchanged_and_duplicate_terms_count_once(self):
         results = search(CORPUS, "Rust 内存安全")
         self.assertEqual(results[0][0], "rust")

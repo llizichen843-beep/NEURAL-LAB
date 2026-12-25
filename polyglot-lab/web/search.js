@@ -68,5 +68,6 @@ export function search(corpusText, query, topK = 5, termScore = jsTermScore) {
     if (score > 0) results.push({ id: doc.id, title: doc.title, text: doc.text, score });
   }
   results.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return results.slice(0, topK);
+  // Spec: topK <= 0 means no results; slice(0, -1) would drop from the end.
+  return results.slice(0, Math.max(topK, 0));
 }

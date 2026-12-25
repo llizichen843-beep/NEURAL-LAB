@@ -56,8 +56,10 @@ def build_engines() -> dict[str, list[str] | None]:
     return engines
 
 
-def query_engine(command: list[str], query: str) -> list[tuple[str, float]]:
-    result = run(command + [str(CORPUS), query, "5"])
+def query_engine(
+    command: list[str], query: str, top_k: str = "5"
+) -> list[tuple[str, float]]:
+    result = run(command + [str(CORPUS), query, top_k])
     if result.returncode != 0:
         raise RuntimeError(f"{command[0]} failed: {result.stderr.strip()}")
     parsed = []
@@ -96,6 +98,45 @@ def main() -> int:
             if top != expected:
                 failures.append(f"{name}: {query!r} top={top}, want {expected}")
             print(f"{status} {name:10s} {query} -> {top}")
+
+    # top_k boundary semantics (spec): <= 0 returns nothing in every
+    # engine (no slice-from-end, panic, or default fallback); a huge
+    # value -- including one that overflows 64-bit parsers -- returns
+    # every match, identically across engines.
+    if queries:
+        boundary_query = queries[0][0]
+        huge_rankings: dict[str, list[tuple[str, float]]] = {}
+        for name, command in engines.items():
+            if command is None:
+                continue
+            for top_k in ("-1", "0", "-99999999999999999999999"):
+                try:
+                    got = query_engine(command, boundary_query, top_k)
+                except RuntimeError as exc:
+                    failures.append(f"{name}: top_k={top_k} errored: {exc}")
+                    continue
+                if got:
+                    failures.append(
+                        f"{name}: top_k={top_k} returned {len(got)} results, want 0"
+                    )
+            try:
+                huge = query_engine(
+                    command, boundary_query, "99999999999999999999999"
+                )
+                capped = query_engine(command, boundary_query, "100000")
+            except RuntimeError as exc:
+                failures.append(f"{name}: huge top_k errored: {exc}")
+                continue
+            if [doc for doc, _ in huge] != [doc for doc, _ in capped] or not huge:
+                failures.append(f"{name}: huge top_k ranking != top_k=100000")
+            huge_rankings[name] = huge
+        rankings = list(huge_rankings.values())
+        if rankings and any(
+            [doc for doc, _ in r] != [doc for doc, _ in rankings[0]]
+            for r in rankings[1:]
+        ):
+            failures.append("huge top_k ranking mismatch between engines")
+        print(f"checked top_k boundaries on {len(huge_rankings)} engines")
 
     names = list(all_results)
     if len(names) > 1:

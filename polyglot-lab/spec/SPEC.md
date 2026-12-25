@@ -40,6 +40,14 @@ implementation is:
 engine <corpus.tsv> <query> [top_k]
 ```
 
+`top_k` semantics are part of the spec and identical in every
+implementation: the default is 5; `top_k <= 0` returns no results (it
+never slices from the end, panics, or falls back to the default); a
+`top_k` larger than the number of matches returns every match, and a
+numeric value too large for the implementation's integer type clamps
+instead of erroring (positive overflow behaves as "all matches",
+negative overflow as "no results").
+
 ## Conformance
 
 `tools/conformance.py` runs every available engine over `data/queries.tsv`,

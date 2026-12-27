@@ -96,10 +96,23 @@ int main(int argc, char** argv) {
         std::cerr << "usage: engine <corpus.tsv> <query> [top_k]\n";
         return 2;
     }
-    // Spec: top_k <= 0 means no results; a value too large for int clamps
-    // to INT_MAX (all matches) instead of throwing std::out_of_range.
-    // strtoll already clamps on overflow; clamp again to int range.
-    long long parsed = argc > 3 ? std::strtoll(argv[3], nullptr, 10) : 5;
+    // Spec: missing or non-numeric top_k keeps the default of 5; only
+    // an optional sign followed by ASCII digits is numeric (so "3.5",
+    // "3abc", " 3", "1_0" and "" are non-numeric, matching the Rust
+    // engine's historical parse_top_k -- strtoll alone would parse a
+    // numeric prefix or return 0). top_k <= 0 means no results; a
+    // value too large for int clamps to INT_MAX (all matches) instead
+    // of throwing std::out_of_range. strtoll already clamps on
+    // overflow; clamp again to int range.
+    long long parsed = 5;
+    if (argc > 3) {
+        const char* s = argv[3];
+        const char* p = (*s == '+' || *s == '-') ? s + 1 : s;
+        bool numeric = *p != '\0';
+        for (; *p; ++p)
+            if (*p < '0' || *p > '9') numeric = false;
+        if (numeric) parsed = std::strtoll(s, nullptr, 10);
+    }
     int topK = static_cast<int>(
         parsed > INT_MAX ? INT_MAX : (parsed < INT_MIN ? INT_MIN : parsed));
     std::ifstream in(argv[1]);

@@ -58,6 +58,31 @@ func TestSearchTopKBoundaries(t *testing.T) {
 	}
 }
 
+// Spec: non-numeric top_k keeps the default of 5 (previously Atoi's
+// ignored error left topK=0, i.e. no results); only an optional sign
+// followed by ASCII digits is numeric. A huge numeric value clamps.
+func TestParseTopK(t *testing.T) {
+	if got := parseTopK("", false); got != 5 {
+		t.Fatalf("missing topK: got %d, want 5", got)
+	}
+	for _, arg := range []string{"abc", "3.5", "3abc", " 3", "1_0", "", "+", "-"} {
+		if got := parseTopK(arg, true); got != 5 {
+			t.Fatalf("parseTopK(%q): got %d, want 5", arg, got)
+		}
+	}
+	for arg, want := range map[string]int{"3": 3, "+3": 3, "-1": -1, "0": 0} {
+		if got := parseTopK(arg, true); got != want {
+			t.Fatalf("parseTopK(%q): got %d, want %d", arg, got, want)
+		}
+	}
+	if got := parseTopK("99999999999999999999999", true); got <= 0 {
+		t.Fatalf("huge topK: got %d, want clamped positive", got)
+	}
+	if got := parseTopK("-99999999999999999999999", true); got >= 0 {
+		t.Fatalf("huge negative topK: got %d, want clamped negative", got)
+	}
+}
+
 func TestTopHit(t *testing.T) {
 	results, err := search("../data/corpus.tsv", "Rust 内存安全", 5)
 	if err != nil || len(results) == 0 || results[0].id != "rust" {

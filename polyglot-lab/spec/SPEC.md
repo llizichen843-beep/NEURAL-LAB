@@ -46,7 +46,11 @@ never slices from the end, panics, or falls back to the default); a
 `top_k` larger than the number of matches returns every match, and a
 numeric value too large for the implementation's integer type clamps
 instead of erroring (positive overflow behaves as "all matches",
-negative overflow as "no results").
+negative overflow as "no results"). A missing or non-numeric
+`top_k` keeps the default of 5: only an optional sign followed by
+ASCII digits is numeric, so `3.5`, `3abc`, ` 3`, `1_0` and the empty
+string are non-numeric (they never error, parse a numeric prefix, or
+return no results).
 
 ## Conformance
 

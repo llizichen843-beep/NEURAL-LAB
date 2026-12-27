@@ -70,11 +70,28 @@ def search(corpus_path: str, query: str, top_k: int = 5) -> list[tuple[str, floa
     return results[: max(top_k, 0)]
 
 
+def parse_top_k(arg: str | None) -> int:
+    """Spec: missing or non-numeric top_k keeps the default of 5.
+
+    Only an optional sign followed by ASCII digits is numeric (so
+    "3.5", "3abc", " 3", "1_0" and "" are non-numeric, matching the
+    Rust engine's historical parse_top_k). A numeric value with more
+    digits than any corpus could need clamps instead of tripping
+    Python's int-string digit limit.
+    """
+    if arg is None or not re.fullmatch(r"[+-]?[0-9]+", arg):
+        return 5
+    digits = arg.lstrip("+-").lstrip("0")
+    if len(digits) > 15:
+        return -(10**15) if arg.startswith("-") else 10**15
+    return int(arg)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
         print("usage: engine.py <corpus.tsv> <query> [top_k]", file=sys.stderr)
         return 2
-    top_k = int(argv[3]) if len(argv) > 3 else 5
+    top_k = parse_top_k(argv[3] if len(argv) > 3 else None)
     for doc_id, score in search(argv[1], argv[2], top_k):
         print(f"{doc_id}\t{score:.6f}")
     return 0

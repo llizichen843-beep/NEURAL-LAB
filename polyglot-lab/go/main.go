@@ -79,6 +79,29 @@ func search(corpusPath, query string, topK int) ([]result, error) {
 	return searchIndex(idx, query, topK), nil
 }
 
+// parseTopK implements the spec's top_k parsing: missing or
+// non-numeric keeps the default of 5. Only an optional sign followed
+// by ASCII digits is numeric (so "3.5", "3abc", " 3", "1_0" and ""
+// are non-numeric, matching the Rust engine's historical
+// parse_top_k). A numeric value too large for int clamps: Atoi
+// returns the clamped max/min alongside ErrRange, which we keep.
+func parseTopK(arg string, present bool) int {
+	if !present {
+		return 5
+	}
+	digits := strings.TrimPrefix(strings.TrimPrefix(arg, "+"), "-")
+	if digits == "" {
+		return 5
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 5
+		}
+	}
+	topK, _ := strconv.Atoi(arg)
+	return topK
+}
+
 func main() {
 	if len(os.Args) < 3 {
 		fmt.Fprintln(os.Stderr, "usage: engine <corpus.tsv> <query> [top_k]")
@@ -86,7 +109,7 @@ func main() {
 	}
 	topK := 5
 	if len(os.Args) > 3 {
-		topK, _ = strconv.Atoi(os.Args[3])
+		topK = parseTopK(os.Args[3], true)
 	}
 	results, err := search(os.Args[1], os.Args[2], topK)
 	if err != nil {

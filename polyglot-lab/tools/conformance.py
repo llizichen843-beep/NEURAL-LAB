@@ -137,6 +137,23 @@ def main() -> int:
         ):
             failures.append("huge top_k ranking mismatch between engines")
         print(f"checked top_k boundaries on {len(huge_rankings)} engines")
+        # Non-numeric top_k (spec): keeps the default of 5 in every
+        # engine -- never an error, a numeric-prefix parse, or the
+        # empty result a NaN/0 fallback would give.
+        for name, command in engines.items():
+            if command is None:
+                continue
+            try:
+                default = query_engine(command, boundary_query, "5")
+                for top_k in ("abc", "3.5", "3abc", " 3", "1_0", ""):
+                    got = query_engine(command, boundary_query, top_k)
+                    if [doc for doc, _ in got] != [doc for doc, _ in default]:
+                        failures.append(
+                            f"{name}: top_k={top_k!r} != default 5 ranking"
+                        )
+            except RuntimeError as exc:
+                failures.append(f"{name}: non-numeric top_k errored: {exc}")
+        print("checked non-numeric top_k on available engines")
 
     names = list(all_results)
     if len(names) > 1:

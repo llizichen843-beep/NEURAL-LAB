@@ -61,11 +61,23 @@ export function search(corpusPath: string, query: string, topK = 5): Array<[stri
   return results.slice(0, Math.max(topK, 0));
 }
 
+// Spec: missing or non-numeric top_k keeps the default of 5; only an
+// optional sign followed by ASCII digits is numeric (so "3.5",
+// "3abc", " 3", "1_0" and "" are non-numeric, matching the Rust
+// engine's historical parse_top_k -- Number() alone would accept
+// fractions/exponents/whitespace and turn "abc" into NaN, which
+// slices to no results). A huge numeric value becomes Infinity,
+// which slice() treats as "all matches".
+function parseTopK(arg: string | undefined): number {
+  if (arg === undefined || !/^[+-]?[0-9]+$/.test(arg)) return 5;
+  return Number(arg);
+}
+
 const args = process.argv.slice(2);
 if (args.length < 2) {
   console.error("usage: engine.ts <corpus.tsv> <query> [top_k]");
   process.exit(2);
 }
-for (const [id, score] of search(args[0], args[1], args[2] ? Number(args[2]) : 5)) {
+for (const [id, score] of search(args[0], args[1], parseTopK(args[2]))) {
   console.log(`${id}\t${score.toFixed(6)}`);
 }

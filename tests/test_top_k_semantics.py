@@ -4,6 +4,13 @@ Spec (polyglot-lab/spec/SPEC.md): default 5; top_k <= 0 returns no
 results (never slice-from-end, panic, or default fallback); a top_k
 larger than the match count returns every match, and a numeric value
 too large for the parser's integer type clamps instead of erroring.
+A missing or non-numeric top_k keeps the default of 5: only an
+optional sign followed by ASCII digits is numeric.
+
+Before the non-numeric rule was unified: Python raised a traceback,
+Go and C++ returned no results (0 / numeric-prefix parse),
+TypeScript returned no results for "abc" (NaN) but truncated "3.5",
+and only Rust kept the default of 5.
 
 Before this was unified: Python/TypeScript/web-JS sliced from the end
 for negative top_k, Go panicked, Rust fell back to the default 5, and
@@ -49,6 +56,15 @@ def _assert_boundaries(command: list[str]) -> None:
     capped = _cli(command, "100000")
     assert capped, f"{command} top_k=100000 returned nothing"
     assert _cli(command, HUGE) == capped
+    # Non-numeric top_k keeps the default of 5 (never an error, a
+    # numeric-prefix parse, or an empty NaN/0 fallback). "2abc" and
+    # "2.5" would return 2 results under prefix/fraction parsing, so
+    # they distinguish the default from those fallbacks whenever the
+    # default ranking has more than 2 entries.
+    default = _cli(command, "5")
+    assert len(default) > 2
+    for top_k in ("abc", "2.5", "2abc", " 2", "1_0", ""):
+        assert _cli(command, top_k) == default, f"{command} top_k={top_k!r}"
 
 
 @needs_node
@@ -72,6 +88,12 @@ console.log(JSON.stringify(ks.map((k) => search(corpus, %s, k).map((r) => r.id))
     neg, zero, neg_huge, capped, huge = json.loads(proc.stdout)
     assert neg == zero == neg_huge == []
     assert capped and huge == capped
+
+
+def test_python_engine_top_k_boundaries():
+    import sys
+
+    _assert_boundaries([sys.executable, str(LAB / "python" / "engine.py")])
 
 
 @needs_node

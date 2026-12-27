@@ -1,3 +1,4 @@
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -47,8 +48,13 @@ class StepCondition:
     so the gated-on step is guaranteed to have succeeded before the
     condition is evaluated. The comparison is a fixed operator set
     over the result text -- never an evaluated expression. Numeric
-    operators parse both sides as floats; a non-numeric result makes
-    the condition not match (the branch is simply not taken).
+    operators parse both sides as floats; a non-numeric or
+    non-finite (``nan``/``inf``) result makes the condition not
+    match (the branch is simply not taken), and a non-finite
+    ``value`` is rejected by :func:`validate_plan` -- otherwise a
+    ``nan`` threshold would silently disable the branch for every
+    result and an ``inf`` threshold would degenerate to always /
+    never matching.
     """
 
     step_id: str
@@ -82,6 +88,8 @@ def evaluate_condition(condition: StepCondition, result: str) -> bool:
         try:
             left, right = float(result), float(value)
         except (TypeError, ValueError):
+            return False
+        if not (math.isfinite(left) and math.isfinite(right)):
             return False
         return {
             "gt": left > right,
@@ -354,12 +362,20 @@ def validate_plan(
                 )
             elif condition.operator in _NUMERIC_OPERATORS:
                 try:
-                    float(condition.value)
+                    numeric_value = float(condition.value)
                 except ValueError:
                     raise PlanValidationError(
                         f"步骤 {step.step_id} 数值条件 value 不是数字: "
                         f"{condition.value!r}"
                     ) from None
+                # float() also accepts "nan"/"inf" and overflows
+                # "1e999" to inf; those thresholds would silently
+                # make the branch never/always match.
+                if not math.isfinite(numeric_value):
+                    raise PlanValidationError(
+                        f"步骤 {step.step_id} 数值条件 value 必须是有限数值: "
+                        f"{condition.value!r}"
+                    )
         # A "{{" that is not a well-formed reference would otherwise
         # be passed verbatim to a tool/model and fail confusingly.
         without_references = _RESULT_REFERENCE.sub("", step.argument)

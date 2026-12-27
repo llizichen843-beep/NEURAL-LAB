@@ -36,7 +36,7 @@ def recall_at_k(retrieved: list[str], expected: list[str], k: int) -> float:
     Duplicate retrieved titles (multiple chunks of one document) count once.
     An empty expected set is vacuously fully recalled.
     """
-    if k < 1:
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
         raise ValueError("k 必须大于等于 1")
     expected_set = set(expected)
     if not expected_set:

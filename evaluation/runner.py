@@ -66,7 +66,11 @@ def evaluate_case(search: SearchFn, case: dict, top_k: int = 3) -> dict:
 def evaluate_cases(search: SearchFn, cases: list[dict], top_k: int = 3) -> dict:
     if not cases:
         raise ValueError("评测用例不能为空")
-    if not 1 <= top_k <= 100:
+    if (
+        isinstance(top_k, bool)
+        or not isinstance(top_k, int)
+        or not 1 <= top_k <= 100
+    ):
         raise ValueError("top_k 必须在 1 到 100 之间")
     rows = [evaluate_case(search, case, top_k=top_k) for case in cases]
     summary = aggregate(

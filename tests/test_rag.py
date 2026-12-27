@@ -110,3 +110,16 @@ def test_delete_document_rejects_empty_title():
     kb = KnowledgeBase()
     with pytest.raises(ValueError):
         kb.delete_document("   ")
+
+
+@pytest.mark.parametrize("bad_top_k", [2.5, 2.0, True, "2", None])
+def test_search_rejects_non_integer_top_k(bad_top_k):
+    # The range check alone let floats through to crash in slicing
+    # (or silently return [] on an empty store), treated True as 1,
+    # and raised TypeError instead of ValueError for str/None.
+    store = TfidfStore()
+    store.add("甲", "橙子 香蕉")
+    with pytest.raises(ValueError):
+        store.search("橙子", top_k=bad_top_k)
+    with pytest.raises(ValueError):
+        TfidfStore().search("橙子", top_k=bad_top_k)

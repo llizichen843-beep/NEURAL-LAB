@@ -318,7 +318,15 @@ class TfidfStore:
             return len(existing)
 
     def search(self, query: str, top_k: int = 3) -> list[dict]:
-        if not 1 <= top_k <= 100:
+        # Reject bool/float/str explicitly: the range check alone let
+        # 2.5 through to crash in slicing (or silently return [] on an
+        # empty store), treated True as 1, and raised TypeError for
+        # non-numeric values instead of the documented ValueError.
+        if (
+            isinstance(top_k, bool)
+            or not isinstance(top_k, int)
+            or not 1 <= top_k <= 100
+        ):
             raise ValueError("top_k 必须在 1 到 100 之间")
         query_counts = Counter(tokenize(query))
         if not query_counts:

@@ -45,13 +45,14 @@ Release；版本号与是否发布由仓库所有者拍板。当前自动化通�
 
 已知限制（如实写进 Release，避免过度承诺）：
 
-- 默认 Mock Provider；真实模型/真实 Embedding 未在本仓库对
-  真实服务验证（接口有 mock-transport 测试）。
+- 默认 Mock Provider；真实 Embedding 已于 2026-12-27 对本地真实
+  神经模型端点验证（见 `docs/EMBEDDING_REAL_VALIDATION.md`），
+  商业 API 服务的配额/限流/计费仍未验证。
 - Embedding 对照的内置数据是合成小样本，数字不构成检索质量
   结论；`hashing` 不是神经语义模型。
-- WASM 演示页未在真实浏览器中自动验证渲染与交互；已验证的
-  是共享 `search.js` 逻辑与 WASM 导出函数，页面对 JS fallback
-  如实标注。
+- WASM 演示页已于 2026-12-27 在真实浏览器（headless Chromium）
+  自动验证渲染与交互（见 `docs/WASM_BROWSER_VALIDATION.md`）；
+  `engine.wasm` 为本地构建产物、不在仓库内。
 - 限流状态在进程内，适用于单实例部署。
 
 ## 打标签与发 Release 的步骤（拍板后执行）

@@ -143,7 +143,11 @@ class OpenAICompatibleEmbedder:
                 )
                 response.raise_for_status()
                 payload = response.json()
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            # InvalidURL (bad base_url or malformed proxy env) is not an
+            # HTTPError subclass; it must surface as EmbeddingError too,
+            # not as a raw traceback. Verified 2026-12-27 against a real
+            # local embedding endpoint with a malformed NO_PROXY.
             # Never echo the key or upstream body.
             raise EmbeddingError(
                 f"embedding provider 请求失败（{type(exc).__name__}）"

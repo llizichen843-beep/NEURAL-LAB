@@ -32,5 +32,8 @@ python3 -m http.server 8000 --directory polyglot-lab
   与 JS 打分器逐项比对；未构建时该项跳过（CI 不构建 wasm，
   构建与验证命令如上，需本地 clang++）。
 
-未在真实浏览器中自动验证页面渲染与交互；已验证的是页面共用的
-`search.js` 逻辑、WASM 导出函数，以及页面对 fallback 的如实标注。
+2026-12-27 已在真实浏览器（headless Chromium 161）自动验证页面
+渲染与交互：状态行显示「C++ WebAssembly（cpp/engine.wasm）」，
+4 条黄金查询 top-1 全对、无页面错误。细节见
+`docs/WASM_BROWSER_VALIDATION.md`。注意 `engine.wasm` 是本地构建
+产物、不在仓库内，克隆后需先按上文构建。

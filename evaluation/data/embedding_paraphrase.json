@@ -1,0 +1,17 @@
+{"source":"handwritten paraphrase probe 2026-12-27 (8 docs/6 cases, no lexical overlap intended)",
+"documents":[
+{"title":"Retrieval","text":"The retriever ranks documents by relevance scores."},
+{"title":"Cooking","text":"Simmer tomatoes with basil and garlic for dinner."},
+{"title":"Running","text":"Morning runners train along the river path."},
+{"title":"Gardening","text":"Gardeners prune roses in early spring."},
+{"title":"Vectors","text":"向量检索使用余弦相似度对文档排序。"},
+{"title":"Weather","text":"明天青岛晴间多云，北风三到四级。"},
+{"title":"Indexing","text":"The indexer builds inverted lists for fast lookup."},
+{"title":"Astronomy","text":"Telescopes observe distant galaxies and nebulae."}],
+"cases":[
+{"query":"finding the most relevant passages first","expected_titles":["Retrieval"]},
+{"query":"jogging exercise at dawn beside the water","expected_titles":["Running"]},
+{"query":"how search engines organize terms for quick finding","expected_titles":["Indexing"]},
+{"query":"用数学方法比较文本含义接近程度","expected_titles":["Vectors"]},
+{"query":"海边城市明天的气象预报","expected_titles":["Weather"]},
+{"query":"cooking an Italian evening meal","expected_titles":["Cooking"]}]}

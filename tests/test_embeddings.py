@@ -218,3 +218,16 @@ def test_hybrid_vs_tfidf_on_small_synthetic_evaluation():
     hybrid = evaluate_cases(build(HashingEmbedder()).search, cases, top_k=3)
     assert hybrid["summary"]["recall_at_k"] >= tfidf["summary"]["recall_at_k"]
     assert hybrid["summary"]["recall_at_k"] == 1.0
+
+
+def test_openai_compatible_embedder_invalid_url_is_embedding_error():
+    # httpx.InvalidURL is not an HTTPError subclass; a malformed
+    # base_url (or proxy env) must not escape as a raw traceback.
+    embedder = OpenAICompatibleEmbedder(
+        base_url="http://[::1",
+        api_key="secret-key",
+        model="m",
+    )
+    with pytest.raises(EmbeddingError) as excinfo:
+        embedder.embed(["hello"])
+    assert "secret-key" not in str(excinfo.value)

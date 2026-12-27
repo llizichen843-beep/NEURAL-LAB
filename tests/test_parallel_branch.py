@@ -297,6 +297,15 @@ def test_depends_on_any_all_skipped_skips_join_but_completes():
         ("lt", "50", "96", False),
         ("lte", "96", "96", True),
         ("gt", "50", "不是数字", False),
+        # Non-finite on either side never matches (a model step can
+        # return the text "inf"/"nan"; validate_plan rejects such
+        # thresholds, evaluate_condition stays defensive).
+        ("gt", "50", "inf", False),
+        ("lt", "50", "-inf", False),
+        ("gt", "0", "nan", False),
+        ("lt", "inf", "2", False),
+        ("gt", "-inf", "2", False),
+        ("gte", "nan", "2", False),
         ("is_empty", None, "  ", True),
         ("is_not_empty", None, "x", True),
     ],
@@ -327,6 +336,17 @@ def _step(step_id, **kwargs):
         # numeric condition with non-numeric value
         [_step("s1"), _step("s2", depends_on=["s1"],
                             condition=StepCondition("s1", "gt", "abc"))],
+        # numeric condition with non-finite value: float() accepts
+        # these (and overflows 1e999 to inf), but as a threshold
+        # they would silently never/always match
+        [_step("s1"), _step("s2", depends_on=["s1"],
+                            condition=StepCondition("s1", "gt", "nan"))],
+        [_step("s1"), _step("s2", depends_on=["s1"],
+                            condition=StepCondition("s1", "lt", "inf"))],
+        [_step("s1"), _step("s2", depends_on=["s1"],
+                            condition=StepCondition("s1", "gt", "-inf"))],
+        [_step("s1"), _step("s2", depends_on=["s1"],
+                            condition=StepCondition("s1", "lt", "1e999"))],
         # value missing where required / present where forbidden
         [_step("s1"), _step("s2", depends_on=["s1"],
                             condition=StepCondition("s1", "equals", None))],

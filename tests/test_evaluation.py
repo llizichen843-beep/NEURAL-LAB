@@ -91,3 +91,19 @@ def test_evaluate_endpoint_rejects_invalid_input():
         "top_k": 0,
         "cases": [{"query": "q", "expected_titles": ["甲"]}],
     }).status_code == 422
+
+
+@pytest.mark.parametrize("bad_k", [1.5, 2.0, True, "2", None])
+def test_recall_at_k_rejects_non_integer_k(bad_k):
+    with pytest.raises(ValueError):
+        recall_at_k(["A", "B"], ["B"], bad_k)
+
+
+@pytest.mark.parametrize("bad_top_k", [2.5, 2.0, True, "2", None])
+def test_evaluate_cases_rejects_non_integer_top_k(bad_top_k):
+    def fake_search(query, top_k):
+        return [{"title": "甲"}]
+
+    cases = [{"query": "q", "expected_titles": ["甲"]}]
+    with pytest.raises(ValueError):
+        evaluate_cases(fake_search, cases, top_k=bad_top_k)

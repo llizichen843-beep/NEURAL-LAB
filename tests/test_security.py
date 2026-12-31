@@ -136,6 +136,35 @@ def test_limiter_window_expiry_and_per_client_isolation():
     assert limiter.check("10.0.0.1", limit=2, window_seconds=60)[0]
 
 
+@pytest.mark.parametrize(
+    "limit,window_seconds",
+    [
+        (float("nan"), 60),  # count >= nan is never true: limiter disabled
+        (True, 60),  # bool silently meant limit 1
+        (1.5, 60),
+        ("2", 60),
+        (None, 60),
+        (0, 60),
+        (-1, 60),
+        (2, float("nan")),  # crashed math.ceil on the rejection path
+        (2, float("inf")),
+        (2, True),
+        (2, "60"),
+        (2, None),
+        (2, 0),  # window reset on every request: limiter disabled
+        (2, -60),
+    ],
+)
+def test_limiter_rejects_invalid_limit_and_window(limit, window_seconds):
+    limiter = FixedWindowRateLimiter(clock=lambda: 1000.0)
+    with pytest.raises(ValueError):
+        limiter.check("10.0.0.1", limit=limit, window_seconds=window_seconds)
+    # The invalid call recorded nothing: a limit of 1 still allows
+    # the first valid request, then blocks.
+    assert limiter.check("10.0.0.1", limit=1, window_seconds=60)[0]
+    assert not limiter.check("10.0.0.1", limit=1, window_seconds=60)[0]
+
+
 def test_rate_limit_settings_are_validated():
     with pytest.raises(ValidationError):
         Settings(rate_limit_requests=0)

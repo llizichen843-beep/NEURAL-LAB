@@ -53,6 +53,23 @@ class FixedWindowRateLimiter:
 
     def check(self, key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
         """Record one request; return ``(allowed, retry_after_seconds)``."""
+        # Fail closed on invalid configuration instead of silently
+        # disabling the limiter: a NaN limit never satisfies
+        # ``count >= limit``, a non-positive window resets on every
+        # request, and a NaN/inf window crashes math.ceil on the
+        # rejection path. Bool is an int subclass (True == limit 1).
+        # Settings already bounds these, but the limiter must not
+        # depend on every caller doing so. Reject before recording
+        # anything so an invalid call consumes no budget.
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("rate limit must be a positive integer")
+        if (
+            isinstance(window_seconds, bool)
+            or not isinstance(window_seconds, (int, float))
+            or not math.isfinite(window_seconds)
+            or window_seconds <= 0
+        ):
+            raise ValueError("rate limit window must be a positive finite number")
         now = self._clock()
         with self._lock:
             if len(self._windows) > 1024:

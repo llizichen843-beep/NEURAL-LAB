@@ -42,12 +42,29 @@ class Embedder(Protocol):
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     if len(a) != len(b):
         raise EmbeddingError("embedding 维度不一致")
-    dot = sum(x * y for x, y in zip(a, b))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(y * y for y in b))
-    if norm_a == 0.0 or norm_b == 0.0:
+
+    def scaled(vector: list[float]) -> list[float] | None:
+        # Cosine is scale-invariant, so divide by the largest component
+        # first: squaring raw components overflows to inf (identical
+        # 1e308 vectors scored nan) or underflows to 0 (identical
+        # 1e-200 vectors scored 0.0) even though every component is
+        # finite -- a provider may return unnormalized vectors.
+        scale = max((abs(value) for value in vector), default=0.0)
+        if scale == 0.0:
+            return None
+        result = [value / scale for value in vector]
+        if not all(math.isfinite(value) for value in result):
+            raise EmbeddingError("embedding 包含非有限数值")
+        return result
+
+    scaled_a, scaled_b = scaled(a), scaled(b)
+    if scaled_a is None or scaled_b is None:
         return 0.0
-    return dot / (norm_a * norm_b)
+    dot = sum(x * y for x, y in zip(scaled_a, scaled_b))
+    norm_a = math.sqrt(sum(x * x for x in scaled_a))
+    norm_b = math.sqrt(sum(y * y for y in scaled_b))
+    # Clamp rounding overshoot: cosine is mathematically in [-1, 1].
+    return max(-1.0, min(1.0, dot / (norm_a * norm_b)))
 
 
 def _features(text: str) -> Counter:

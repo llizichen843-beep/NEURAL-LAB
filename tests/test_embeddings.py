@@ -40,6 +40,24 @@ def test_hashing_embedder_subword_similarity_beats_unrelated():
     assert cosine_similarity(query, related) > 0.1
 
 
+def test_cosine_similarity_is_scale_invariant_at_float_extremes():
+    # Squaring raw components overflowed/underflowed: identical huge
+    # vectors scored nan and identical tiny vectors scored 0.0.
+    assert cosine_similarity([1e308, 1e308], [1e308, 1e308]) == pytest.approx(1.0)
+    assert cosine_similarity([1e-200, 1e-200], [1e-200, 1e-200]) == pytest.approx(1.0)
+    assert cosine_similarity([1e308, 1e308], [1e-308, 1e-308]) == pytest.approx(1.0)
+    assert cosine_similarity([1e308, 0.0], [0.0, 1e308]) == 0.0
+    assert cosine_similarity([1e308, -1e308], [-1e308, 1e308]) == pytest.approx(-1.0)
+    assert cosine_similarity([0.0, 0.0], [1e308, 1e308]) == 0.0
+
+
+def test_cosine_similarity_rejects_non_finite_components():
+    with pytest.raises(EmbeddingError):
+        cosine_similarity([float("inf"), 1.0], [1.0, 1.0])
+    with pytest.raises(EmbeddingError):
+        cosine_similarity([1.0, 1.0], [float("nan"), 1.0])
+
+
 def test_hashing_embedder_rejects_bad_dimension_and_empty_batch_is_empty():
     with pytest.raises(ValueError):
         HashingEmbedder(dimension=4)

@@ -90,6 +90,11 @@ class HashingEmbedder:
     name = "hashing"
 
     def __init__(self, dimension: int = 384):
+        # A float dimension (384.0, 16.5) passes the range check below
+        # and only crashes later in embed() when sizing the vector;
+        # reject non-integers (bool included) at construction.
+        if isinstance(dimension, bool) or not isinstance(dimension, int):
+            raise ValueError("embedding dimension 必须在 16 到 8192 之间")
         if not 16 <= dimension <= 8192:
             raise ValueError("embedding dimension 必须在 16 到 8192 之间")
         self.dimension = dimension
@@ -134,7 +139,14 @@ class OpenAICompatibleEmbedder:
             raise ValueError("embedding api_key 不能为空")
         if not model.strip():
             raise ValueError("embedding model 不能为空")
-        if timeout_seconds <= 0:
+        # NaN slips past a plain <= 0 check and inf means no timeout
+        # at all; both must fail here instead of inside httpx.
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
             raise ValueError("embedding timeout 必须为正数")
         self.base_url = base_url
         self._api_key = api_key.strip()

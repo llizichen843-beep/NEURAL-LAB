@@ -61,6 +61,11 @@ def test_cosine_similarity_rejects_non_finite_components():
 def test_hashing_embedder_rejects_bad_dimension_and_empty_batch_is_empty():
     with pytest.raises(ValueError):
         HashingEmbedder(dimension=4)
+    # Float dimensions pass a bare range check and used to crash
+    # inside embed() when sizing the vector.
+    for bad_dimension in (384.0, 16.5, "384", True):
+        with pytest.raises(ValueError):
+            HashingEmbedder(dimension=bad_dimension)
     assert HashingEmbedder().embed([]) == []
     assert HashingEmbedder().embed(["   "]) == [[0.0] * 384]
 
@@ -107,6 +112,28 @@ def test_zero_embedding_weight_matches_tfidf_ranking():
 def test_store_rejects_invalid_embedding_weight():
     with pytest.raises(ValueError):
         TfidfStore(embedder=HashingEmbedder(), embedding_weight=1.5)
+    # True would silently mean weight 1.0; a string crashed the
+    # range comparison with TypeError instead of ValueError.
+    for bad_weight in (True, "0.5", float("nan")):
+        with pytest.raises(ValueError):
+            TfidfStore(embedder=HashingEmbedder(), embedding_weight=bad_weight)
+    for bad_minimum in (True, "0.08", float("nan")):
+        with pytest.raises(ValueError):
+            TfidfStore(embedding_min_similarity=bad_minimum)
+    # Plain int weights remain valid and normalize to float.
+    assert TfidfStore(embedding_weight=1).embedding_weight == 1.0
+
+
+def test_openai_embedder_rejects_non_finite_timeout():
+    # NaN slips past a plain <= 0 check; inf disables the timeout.
+    for bad_timeout in (float("nan"), float("inf"), "30", True, 0):
+        with pytest.raises(ValueError):
+            OpenAICompatibleEmbedder(
+                base_url="https://example.test/v1",
+                api_key="x",
+                model="m",
+                timeout_seconds=bad_timeout,
+            )
 
 
 class _FailingEmbedder:

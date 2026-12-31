@@ -10,6 +10,17 @@ def test_split_text_overlap():
     assert chunks == ["abcde", "efghi", "ij"]
 
 
+@pytest.mark.parametrize(
+    ("chunk_size", "overlap"),
+    [(True, 0), (500.5, 80), (float("nan"), 80), (500, True), (500, 80.5)],
+)
+def test_split_text_rejects_non_integer_sizes(chunk_size, overlap):
+    # bool/float/NaN used to slip past the range checks: True became
+    # chunk_size 1, NaN crashed with TypeError on slicing.
+    with pytest.raises(ValueError):
+        split_text("hello world " * 20, chunk_size=chunk_size, overlap=overlap)
+
+
 def test_knowledge_search():
     kb = KnowledgeBase()
     kb.add_document("AI", "Transformer 使用自注意力机制处理序列。")

@@ -53,13 +53,24 @@ class TfidfStore:
         embedding_weight: float = 0.5,
         embedding_min_similarity: float = 0.08,
     ):
-        if not 0.0 <= embedding_weight <= 1.0:
+        # bool is an int subclass: True would silently mean weight
+        # 1.0 (pure embedding, TF-IDF ignored); strings crash the
+        # range comparison with TypeError instead of ValueError.
+        if (
+            isinstance(embedding_weight, bool)
+            or not isinstance(embedding_weight, (int, float))
+            or not 0.0 <= embedding_weight <= 1.0
+        ):
             raise ValueError("embedding_weight 必须在 0 到 1 之间")
-        if not -1.0 <= embedding_min_similarity <= 1.0:
+        if (
+            isinstance(embedding_min_similarity, bool)
+            or not isinstance(embedding_min_similarity, (int, float))
+            or not -1.0 <= embedding_min_similarity <= 1.0
+        ):
             raise ValueError("embedding_min_similarity 必须在 -1 到 1 之间")
         self.embedder = embedder
-        self.embedding_weight = embedding_weight
-        self.embedding_min_similarity = embedding_min_similarity
+        self.embedding_weight = float(embedding_weight)
+        self.embedding_min_similarity = float(embedding_min_similarity)
         if isinstance(database_path, str):
             database_path = database_path.strip()
             if not database_path:

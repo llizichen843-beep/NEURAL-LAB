@@ -134,6 +134,27 @@ _REDACTIONS = (
     # token_count=5, which is fine for an audit log; names merely
     # containing a keyword (monkey=..., secretary=...) have no
     # separator and stay readable.
+    # camelCase / PascalCase compound field names (clientSecret,
+    # refreshToken, secretKey, passwordHash): the generic rule
+    # below needs a [_-] separator around the keyword, and a case
+    # transition is not one, so these leaked verbatim. Case
+    # sensitive on purpose: the keyword must sit on a case
+    # boundary (start, end, or a lower->upper transition), which
+    # keeps names merely containing a keyword (secretary, monkey)
+    # readable. Harmless over-masking (tokenCount) is acceptable,
+    # matching token_count in the generic rule.
+    (
+        re.compile(
+            r"[\"']?\b((?:[a-z][a-z0-9]*?|[A-Z][a-z0-9]*?)?"
+            r"(?:[Ss]ecret|[Tt]oken|[Pp]assword|[Pp]asswd|[Cc]ookie|"
+            r"[Ss]ession|[Cc]redentials?|[Aa]uthorization|"
+            r"apiKey|ApiKey|accessKey|AccessKey|"
+            r"privateKey|PrivateKey)"
+            r"(?:[A-Z][a-zA-Z0-9]*)?)[\"']?\s*[:=]\s*"
+            r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"
+        ),
+        r"\1=***",
+    ),
     (
         re.compile(
             r"(?i)[\"']?\b((?:[a-z0-9]+[_-])*"

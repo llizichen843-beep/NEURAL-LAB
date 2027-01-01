@@ -201,6 +201,28 @@ def test_redact_masks_compound_secret_field_names():
     assert redact("the token economy") == "the token economy"
 
 
+def test_redact_masks_camelcase_secret_field_names():
+    # camelCase/PascalCase compounds have no [_-] separator around
+    # the keyword -- only a case transition -- so clientSecret,
+    # refreshToken, secretKey and passwordHash leaked verbatim.
+    samples = [
+        ('{"clientSecret": "abcdefgh12345678"}', "abcdefgh12345678"),
+        ("refreshToken=abcdefgh12345678", "abcdefgh12345678"),
+        ("secretKey: abcdefgh12345678", "abcdefgh12345678"),
+        ("passwordHash=abcdefgh12345678", "abcdefgh12345678"),
+        ("ClientSecret=abcdefgh12345678", "abcdefgh12345678"),
+    ]
+    for text, leaked in samples:
+        redacted = redact(text)
+        assert leaked not in redacted
+        assert "***" in redacted
+    # Names merely containing a keyword stay readable.
+    assert redact("monkey=banana") == "monkey=banana"
+    assert redact("secretary=jane") == "secretary=jane"
+    assert redact("Secretary=jane") == "Secretary=jane"
+    assert redact("tokens=5") == "tokens=5"
+
+
 def test_redact_masks_url_userinfo_passwords():
     # A password embedded in a URL (postgres://admin:hunter2@db)
     # has no secret-like field name before it, so it used to land

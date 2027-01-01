@@ -228,6 +228,23 @@ def test_redact_masks_url_userinfo_passwords():
     )
 
 
+def test_redact_masks_bare_jwts():
+    # A JWT pasted without a field name or Bearer prefix used to
+    # land in the audit log verbatim.
+    jwt = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+        ".eyJzdWIiOiIxMjM0NTY3ODkwIn0"
+        ".dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+    )
+    redacted = redact(f"login with {jwt} please")
+    assert jwt not in redacted
+    assert "eyJ" not in redacted
+    assert "***" in redacted
+    # Ordinary dotted text stays readable.
+    assert redact("version 1.2.3 released") == "version 1.2.3 released"
+    assert redact("see notes.txt today") == "see notes.txt today"
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

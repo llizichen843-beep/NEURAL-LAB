@@ -339,6 +339,36 @@ def test_redact_masks_truncated_pem_private_keys():
     assert redact(pub) == pub
 
 
+def test_redact_masks_pgp_private_key_block():
+    # OpenPGP armor carries a BLOCK suffix the PEM rule did not
+    # allow, so a pasted PGP private key landed in the log whole.
+    body = "lQOYBGTsecretbody1234567890"
+    pgp = (
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+        f"{body}\n"
+        "-----END PGP PRIVATE KEY BLOCK-----"
+    )
+    redacted = redact(f"key:\n{pgp}\ndone")
+    assert body not in redacted
+    assert "BEGIN" not in redacted
+    assert "***" in redacted
+    assert redacted.endswith("done")
+    # Truncated and tail-only PGP blocks mask the same way.
+    truncated = f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n{body}"
+    assert body not in redact(truncated)
+    tail = f"{body}\n-----END PGP PRIVATE KEY BLOCK-----\ndone"
+    redacted = redact(tail)
+    assert body not in redacted
+    assert redacted.endswith("done")
+    # A PGP public key block is not a secret and stays readable.
+    pub = (
+        "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+        "abc\n"
+        "-----END PGP PUBLIC KEY BLOCK-----"
+    )
+    assert redact(pub) == pub
+
+
 def test_redact_masks_cookie_and_digest_credentials():
     # Session cookies are bearer credentials: the key=value rule
     # masked only the first cookie of a list, and names like

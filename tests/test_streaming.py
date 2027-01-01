@@ -139,3 +139,123 @@ def test_openai_sse_line_parser():
     assert parse_openai_stream_line(": comment") is None
     with pytest.raises(RuntimeError):
         parse_openai_stream_line("data: {bad json")
+
+
+def test_openai_sse_error_event_raises_without_leaking_upstream():
+    from core.llm_engine import parse_openai_stream_line
+    # Mid-stream provider failures arrive as an SSE data event with
+    # an "error" object after HTTP 200; it must not parse as an
+    # empty chunk (which ended the stream as a partial/empty
+    # "successful" answer that then got persisted).
+    with pytest.raises(RuntimeError) as excinfo:
+        parse_openai_stream_line(
+            'data: {"error": {"message": "upstream secret detail",'
+            ' "type": "server_error"}}'
+        )
+    assert "secret" not in str(excinfo.value)
+    # An explicit null error on a normal chunk stays a normal chunk.
+    chunk = parse_openai_stream_line(
+        'data: {"error": null, "choices": [{"delta": {"content": "hi"}}]}'
+    )
+    assert chunk.text == "hi"
+
+
+def test_openai_sse_malformed_shapes_raise_runtime_error():
+    from core.llm_engine import parse_openai_stream_line
+    for line in (
+        'data: [1, 2]',
+        'data: "text"',
+        'data: {"choices": {"0": {"delta": {"content": "hi"}}}}',
+        'data: {"choices": ["nope"]}',
+        'data: {"choices": [{"delta": "nope"}]}',
+        'data: {"choices": [{"delta": {"content": 42}}]}',
+    ):
+        with pytest.raises(RuntimeError):
+            parse_openai_stream_line(line)
+    # A finishing chunk without "delta" is legitimate, not malformed.
+    chunk = parse_openai_stream_line(
+        'data: {"choices": [{"index": 0, "finish_reason": "stop"}]}'
+    )
+    assert chunk.text == ""
+
+
+def test_openai_provider_stream_partial_then_error_event():
+    import httpx
+    from core.llm_engine import OpenAICompatibleProvider
+
+    body = (
+        'data: {"choices": [{"delta": {"content": "partial"}}]}\n\n'
+        'data: {"error": {"message": "upstream secret detail"}}\n\n'
+    )
+
+    def handler(request):
+        return httpx.Response(
+            200, text=body,
+            headers={"content-type": "text/event-stream"},
+        )
+
+    provider = OpenAICompatibleProvider(
+        "https://example.invalid/v1", "test-key", "m",
+        transport=httpx.MockTransport(handler),
+    )
+
+    async def run():
+        chunks = []
+        with pytest.raises(RuntimeError) as excinfo:
+            async for chunk in provider.stream("q"):
+                chunks.append(chunk.text)
+        assert "secret" not in str(excinfo.value)
+        return chunks
+
+    assert asyncio.run(run()) == ["partial"]
+
+
+def test_router_empty_stream_is_provider_error_not_done():
+    class Empty(NativeProvider):
+        async def stream(self, prompt, system=None):
+            return
+            yield  # pragma: no cover - makes this an async generator
+
+    recorder = UsageRecorder()
+    router = ModelRouter(Empty(), usage_recorder=recorder)
+    events = collect(router)
+    assert [e["type"] for e in events] == ["start", "error"]
+    assert events[-1]["code"] == "provider_error"
+    summary = recorder.summary()["by_model"][0]
+    assert summary["successes"] == 0
+    assert summary["failures"] == 1
+
+
+def test_router_whitespace_only_stream_is_provider_error():
+    class Whitespace(NativeProvider):
+        async def stream(self, prompt, system=None):
+            yield StreamChunk(text="  \n")
+
+    recorder = UsageRecorder()
+    guard = BudgetGuard(window_limits=BudgetLimits(max_calls=5))
+    router = ModelRouter(
+        Whitespace(), usage_recorder=recorder, budget_guard=guard
+    )
+    events = collect(router)
+    assert events[-1]["type"] == "error"
+    assert events[-1]["code"] == "provider_error"
+    # Settled as a failed call: counted once at begin, usage unknown
+    # rather than settled as a zero-token success.
+    window = guard.status()["window_usage"]
+    assert window["calls"] == 1
+    assert window["unknown_token_calls"] == 1
+
+
+def test_router_simulated_empty_answer_is_provider_error():
+    class EmptyGenerate(NativeProvider):
+        supports_streaming = False
+
+        async def generate(self, prompt, system=None):
+            return ""
+
+    recorder = UsageRecorder()
+    router = ModelRouter(EmptyGenerate(), usage_recorder=recorder)
+    events = collect(router)
+    assert events[0]["streaming"] == "simulated"
+    assert events[-1]["type"] == "error"
+    assert recorder.summary()["by_model"][0]["failures"] == 1

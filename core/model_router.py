@@ -130,6 +130,9 @@ class ModelRouter:
         chunked. Usage/audit records hold lengths and error types
         only. Client disconnect (generator close/cancel) records a
         failed call and settles it as failed, like a provider error.
+        A stream that ends with no (or only whitespace) text is also
+        a provider error, matching the non-streaming empty-content
+        rejection: no ``done`` is emitted, so nothing is persisted.
         """
         native = bool(getattr(self.provider, "supports_streaming", False))
         user_id = user_id or current_user_id()
@@ -189,6 +192,31 @@ class ModelRouter:
                        "error_type": type(exc).__name__}
                 return
             answer = "".join(parts)
+            if not answer.strip():
+                # Mirror the non-streaming contract (empty content is
+                # a provider failure, never a successful answer): a
+                # stream that ends with no text -- e.g. an upstream
+                # error event a provider swallowed, or a usage-only
+                # reply -- must not emit "done", or callers would
+                # persist an empty assistant message and the call
+                # would be recorded and settled as a success.
+                try:
+                    self.usage_recorder.record(
+                        provider=self.provider.name, model=self.provider.model,
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                        success=False, error_type="EmptyStreamError",
+                        prompt_chars=len(prompt),
+                        response_chars=len(answer),
+                        user_id=user_id,
+                    )
+                    self.budget_guard.settle_failed_call(user_id)
+                except Exception:
+                    logger.exception(
+                        "failed to record empty streamed call provider=%s model=%s",
+                        self.provider.name, self.provider.model)
+                yield {"type": "error", "code": "provider_error",
+                       "error_type": "EmptyStreamError"}
+                return
             record = self.usage_recorder.record(
                 provider=self.provider.name, model=self.provider.model,
                 duration_ms=(time.perf_counter() - started) * 1000,
@@ -199,7 +227,8 @@ class ModelRouter:
                     provider=self.provider.name, model=self.provider.model,
                     prompt_chars=len(prompt), usage=usage,
                     estimated_cost=record.estimated_cost,
-                    cost_currency=record.cost_currency)
+                    cost_currency=record.cost_currency,
+                    user_id=user_id)
             except BudgetExceededError as exc:
                 # Deltas already sent cannot be unsent; report the
                 # abort explicitly and do not emit done (callers must

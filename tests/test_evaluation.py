@@ -82,6 +82,24 @@ def test_evaluate_endpoint_scores_against_knowledge_base():
     assert body["summary"]["hit_rate"] == 0.5
 
 
+def test_evaluate_endpoint_embedding_failure_is_502(monkeypatch):
+    # /evaluate searches through the same knowledge base as /retrieve,
+    # so an embedding provider failure must surface as 502 there too,
+    # not as an unhandled 500.
+    import app.main as main
+    from rag.embeddings import EmbeddingError
+
+    def failing_search(query, top_k=3):
+        raise EmbeddingError("embedding provider 请求失败（ConnectError）")
+
+    monkeypatch.setattr(main.knowledge_base, "search", failing_search)
+    response = client.post("/evaluate", json={
+        "cases": [{"query": "q", "expected_titles": ["甲"]}],
+    })
+    assert response.status_code == 502
+    assert "embedding provider" in response.json()["detail"]
+
+
 def test_evaluate_endpoint_rejects_invalid_input():
     assert client.post("/evaluate", json={"cases": []}).status_code == 422
     assert client.post("/evaluate", json={

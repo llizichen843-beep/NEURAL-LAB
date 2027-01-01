@@ -41,6 +41,16 @@ _REDACTIONS = (
     ),
     # Common API-key shapes (sk-..., sk-proj-...).
     (re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"), "sk-***"),
+    # Bare JWTs pasted without a field name or Bearer prefix. The
+    # header segment base64url-encodes a JSON object, so it starts
+    # with "eyJ"; requiring that plus two more segments keeps
+    # ordinary dotted text (versions, filenames) readable.
+    (
+        re.compile(
+            r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"
+        ),
+        "***",
+    ),
     # key=value / key: value pairs for secret-like field names. The
     # field name may be quoted (JSON / dict repr pasted into a task:
     # {"api_key": "..."}), and the value may be a quoted string

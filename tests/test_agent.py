@@ -297,6 +297,26 @@ def test_redact_masks_stripe_keys_and_pem_private_keys():
     assert redact("sk_live is a mode") == "sk_live is a mode"
 
 
+def test_redact_masks_truncated_pem_private_keys():
+    # A private-key block truncated before its END marker, or a
+    # pasted tail carrying only the END marker, leaked its base64
+    # body verbatim because the block rule required both markers.
+    body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    truncated = f"key:\n-----BEGIN RSA PRIVATE KEY-----\n{body}"
+    redacted = redact(truncated)
+    assert body not in redacted
+    assert "BEGIN" not in redacted
+    assert redacted.startswith("key:")
+    tail = f"{body}\n-----END RSA PRIVATE KEY-----\ndone"
+    redacted = redact(tail)
+    assert body not in redacted
+    assert "END" not in redacted
+    assert redacted.endswith("done")
+    # A truncated public key is still not a secret.
+    pub = "-----BEGIN PUBLIC KEY-----\nabc"
+    assert redact(pub) == pub
+
+
 def test_redact_masks_cookie_and_digest_credentials():
     # Session cookies are bearer credentials: the key=value rule
     # masked only the first cookie of a list, and names like

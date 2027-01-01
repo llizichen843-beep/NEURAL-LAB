@@ -17,6 +17,17 @@ logger = logging.getLogger("neural_lab.agent.audit")
 _MAX_LOGGED_ARGUMENT = 120
 
 _REDACTIONS = (
+    # Credentials embedded in a URL's userinfo
+    # (postgres://admin:hunter2@db.internal/app): no secret-like
+    # field name precedes the password, so the key=value rule
+    # below never fires and it landed in the log verbatim. The
+    # userinfo must sit before the first "/" after the scheme,
+    # so a colon later in the path (https://host/a:b@c) and a
+    # bare port (https://host:8443/) stay readable.
+    (
+        re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*):[^/\s@]+@"),
+        r"\1:***@",
+    ),
     # Authorization-style bearer tokens.
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=]{8,}"), "Bearer ***"),
     # Authorization: Basic <base64 credentials> (and other schemes

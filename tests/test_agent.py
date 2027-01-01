@@ -201,6 +201,33 @@ def test_redact_masks_compound_secret_field_names():
     assert redact("the token economy") == "the token economy"
 
 
+def test_redact_masks_url_userinfo_passwords():
+    # A password embedded in a URL (postgres://admin:hunter2@db)
+    # has no secret-like field name before it, so it used to land
+    # in the audit log verbatim.
+    samples = [
+        ("postgres://admin:hunter2pass@db.internal:5432/app", "hunter2pass"),
+        ("https://user:s3cr3t-value@example.com/path", "s3cr3t-value"),
+        ("redis://:onlypass@127.0.0.1:6379/0", "onlypass"),
+        ("amqp://guest:guestpass@mq:5672/%2f", "guestpass"),
+    ]
+    for text, leaked in samples:
+        redacted = redact(text)
+        assert leaked not in redacted
+        assert ":***@" in redacted
+    # No userinfo password: ports, path colons, and plain URLs
+    # stay readable.
+    assert redact("https://example.com:8443/path") == (
+        "https://example.com:8443/path"
+    )
+    assert redact("see https://example.com/a:b@c for info") == (
+        "see https://example.com/a:b@c for info"
+    )
+    assert redact("https://example.com/path?x=1") == (
+        "https://example.com/path?x=1"
+    )
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

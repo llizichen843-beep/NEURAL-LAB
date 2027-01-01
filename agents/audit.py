@@ -19,13 +19,27 @@ _MAX_LOGGED_ARGUMENT = 120
 _REDACTIONS = (
     # Authorization-style bearer tokens.
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=]{8,}"), "Bearer ***"),
-    # Common API-key shapes (sk-..., sk-proj-...).
-    (re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"), "sk-***"),
-    # key=value / key: value pairs for secret-like field names.
+    # Authorization: Basic <base64 credentials> (and other schemes
+    # named after the header). Anchored on the header name so ordinary
+    # prose like "basic understanding" is left alone.
     (
         re.compile(
-            r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|password|"
-            r"passwd|secret|token)\s*[:=]\s*\S+"
+            r"(?i)(\bauthorization\s*[:=]\s*(?:basic|bearer|token)\s+)\S+"
+        ),
+        r"\1***",
+    ),
+    # Common API-key shapes (sk-..., sk-proj-...).
+    (re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"), "sk-***"),
+    # key=value / key: value pairs for secret-like field names. The
+    # field name may be quoted (JSON / dict repr pasted into a task:
+    # {"api_key": "..."}), and the value may be a quoted string
+    # containing spaces (password="correct horse ..."); a bare \S+
+    # value would stop at the first space and leak the rest.
+    (
+        re.compile(
+            r"(?i)[\"']?\b(api[_-]?key|access[_-]?token|auth[_-]?token|"
+            r"authorization|password|passwd|secret|token)[\"']?\s*[:=]\s*"
+            r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"
         ),
         r"\1=***",
     ),

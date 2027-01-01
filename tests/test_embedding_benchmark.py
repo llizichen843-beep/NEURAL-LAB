@@ -66,6 +66,28 @@ def test_validate_dataset_rejects_bad_corpus():
         )
 
 
+@pytest.mark.parametrize(
+    "expected_titles",
+    # A bare string was iterated per character, a dict became its
+    # keys, and a number/None raised TypeError instead of ValueError.
+    ["Cooking", {"Cooking": 1}, 123, None, [123], [None]],
+)
+def test_validate_dataset_rejects_non_list_expected_titles(expected_titles):
+    with pytest.raises(ValueError, match="expected_titles"):
+        validate_dataset(
+            DOCS, [{"query": "x", "expected_titles": expected_titles}]
+        )
+
+
+def test_validate_dataset_rejects_non_string_fields():
+    with pytest.raises(ValueError, match="title/text"):
+        validate_dataset([{"title": 123, "text": "x"}], CASES)
+    with pytest.raises(ValueError, match="title/text"):
+        validate_dataset([{"title": "A", "text": 456}], CASES)
+    with pytest.raises(ValueError, match="query"):
+        validate_dataset(DOCS, [{"query": 123, "expected_titles": ["Cooking"]}])
+
+
 def test_load_dataset_json_and_jsonl(tmp_path):
     payload = {"documents": DOCS, "cases": CASES, "source": "synthetic-test"}
     json_path = tmp_path / "data.json"

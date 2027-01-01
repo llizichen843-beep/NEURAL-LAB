@@ -103,7 +103,15 @@ class OpenAICompatibleProvider(LLMProvider):
         model = model.strip()
         if not model:
             raise ValueError("LLM_MODEL 不能为空")
-        if not 0 < timeout <= 300:
+        # Bool is an int subclass (True == 1s) and a string/None
+        # timeout crashes the range comparison with TypeError instead
+        # of the documented ValueError; require a real number first,
+        # matching the embedding provider's timeout validation.
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not 0 < timeout <= 300
+        ):
             raise ValueError("LLM_TIMEOUT_SECONDS 必须在 0 到 300 之间")
         self.base_url = base_url.strip().rstrip("/")
         self.api_key = api_key

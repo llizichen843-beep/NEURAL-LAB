@@ -48,6 +48,19 @@ def test_openai_provider_rejects_placeholder_key_and_bad_url():
         OpenAICompatibleProvider("not-a-url", "secret", "model")
 
 
+def test_openai_provider_rejects_non_numeric_timeout():
+    # True would silently become a 1-second timeout and "30"/None
+    # crashed the range check with TypeError instead of ValueError.
+    for bad_timeout in (True, "30", None):
+        with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS"):
+            OpenAICompatibleProvider(
+                "https://api.example.com/v1",
+                "secret",
+                "model",
+                timeout=bad_timeout,
+            )
+
+
 def test_planner_handles_chinese_without_space_and_english_search():
     assert make_plan("计算12*8").argument == "12*8"
     assert make_plan("计算：12*8").argument == "12*8"

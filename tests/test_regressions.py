@@ -37,6 +37,50 @@ def test_settings_normalize_provider_and_reject_bad_timeout():
         Settings(_env_file=None, llm_timeout_seconds=0)
 
 
+def test_settings_reject_bool_for_numeric_fields():
+    # bool is an int subclass and pydantic coerces it silently:
+    # True would mean a 1-second LLM timeout, 1 agent step, a
+    # 1-record usage bound or pure-embedding retrieval
+    # (embedding_weight=1.0), and False would mean "unlimited"
+    # budget / pure TF-IDF. Every other numeric entry point in the
+    # codebase rejects bool explicitly; Settings must too.
+    numeric_fields = [
+        "llm_timeout_seconds",
+        "rate_limit_requests",
+        "rate_limit_window_seconds",
+        "agent_tool_timeout_seconds",
+        "agent_model_timeout_seconds",
+        "agent_max_steps",
+        "usage_max_records",
+        "budget_run_max_calls",
+        "budget_run_max_tokens",
+        "budget_run_max_cost",
+        "budget_window_seconds",
+        "budget_window_max_calls",
+        "budget_window_max_tokens",
+        "budget_window_max_cost",
+        "embedding_weight",
+        "embedding_dimension",
+        "embedding_timeout_seconds",
+    ]
+    for field in numeric_fields:
+        for bad_value in (True, False):
+            with pytest.raises(ValidationError):
+                Settings(_env_file=None, **{field: bad_value})
+
+    # Environment variables arrive as strings and must keep parsing,
+    # and the one genuine bool field still accepts bools.
+    settings = Settings(
+        _env_file=None,
+        usage_max_records="3",
+        llm_timeout_seconds="2.5",
+        rate_limit_enabled=True,
+    )
+    assert settings.usage_max_records == 3
+    assert settings.llm_timeout_seconds == 2.5
+    assert settings.rate_limit_enabled is True
+
+
 def test_openai_provider_rejects_placeholder_key_and_bad_url():
     with pytest.raises(ValueError, match="LLM_API_KEY"):
         OpenAICompatibleProvider(

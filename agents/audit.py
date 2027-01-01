@@ -41,6 +41,18 @@ _REDACTIONS = (
     ),
     # Common API-key shapes (sk-..., sk-proj-...).
     (re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"), "sk-***"),
+    # PEM private-key blocks pasted whole. The base64 body has no
+    # field name, so only the BEGIN/END markers identify it; mask
+    # the whole block (DOTALL: real blocks span lines). Public
+    # keys / certificates stay readable -- they are not secrets.
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
+            r"-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+        "***",
+    ),
     # Bare JWTs pasted without a field name or Bearer prefix. The
     # header segment base64url-encodes a JSON object, so it starts
     # with "eyJ"; requiring that plus two more segments keeps
@@ -66,7 +78,12 @@ _REDACTIONS = (
             r"|npm_[0-9A-Za-z]{36,}"
             r"|hf_[0-9A-Za-z]{30,}"
             r"|pypi-[0-9A-Za-z_\-]{40,}"
-            r"|dop_v1_[0-9a-f]{64})"
+            r"|dop_v1_[0-9a-f]{64}"
+            # Stripe-style underscore keys: the sk- rule above
+            # misses sk_live_/rk_live_, and whsec_ webhook
+            # secrets have no other marker.
+            r"|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}"
+            r"|whsec_[0-9A-Za-z]{16,})"
         ),
         "***",
     ),

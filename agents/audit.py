@@ -63,12 +63,15 @@ _REDACTIONS = (
     # the whole block (DOTALL: real blocks span lines). A block
     # truncated before its END marker (copy/paste cut short) has
     # no closing marker to stop at, so mask from BEGIN to the end
-    # of the text instead of leaking the body. Public keys /
+    # of the text instead of leaking the body. OpenPGP armor adds
+    # a BLOCK suffix (-----BEGIN PGP PRIVATE KEY BLOCK-----), so
+    # allow it or the whole armored key leaks. Public keys /
     # certificates stay readable -- they are not secrets.
     (
         re.compile(
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
-            r"(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|.*\Z)",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+            r"(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+            r"|.*\Z)",
             re.DOTALL,
         ),
         "***",
@@ -82,7 +85,7 @@ _REDACTIONS = (
     # orphan END markers.
     (
         re.compile(
-            r".*-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            r".*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
             re.DOTALL,
         ),
         "***",

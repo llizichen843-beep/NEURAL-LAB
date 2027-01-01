@@ -251,6 +251,17 @@ def test_recorder_is_bounded():
         UsageRecorder(max_records=0)
 
 
+@pytest.mark.parametrize(
+    "bad_max_records", [True, 1.5, 2.0, "3", None, float("nan")]
+)
+def test_recorder_rejects_non_integer_max_records(bad_max_records):
+    # bool must not silently mean 1, and float/str/None must raise the
+    # documented ValueError instead of crashing with TypeError in the
+    # range comparison or deque(maxlen=...).
+    with pytest.raises(ValueError, match="USAGE_MAX_RECORDS 必须是整数"):
+        UsageRecorder(max_records=bad_max_records)
+
+
 # --- Router recording ----------------------------------------------------
 
 

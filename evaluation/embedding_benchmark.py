@@ -65,8 +65,15 @@ def validate_dataset(documents, cases) -> tuple[list[dict], list[dict]]:
     for doc in documents:
         if not isinstance(doc, dict):
             raise ValueError("document 必须是对象")
-        title = str(doc.get("title", "")).strip()
-        text = str(doc.get("text", "")).strip()
+        # Reject non-strings instead of str()-coercing them: a numeric
+        # title/text in a dataset file is a defect, not a document
+        # literally titled "123".
+        if not isinstance(doc.get("title", ""), str) or not isinstance(
+            doc.get("text", ""), str
+        ):
+            raise ValueError("document title/text 必须是字符串")
+        title = doc.get("title", "").strip()
+        text = doc.get("text", "").strip()
         if not title or not text:
             raise ValueError("document title/text 不能为空")
         if title in titles:
@@ -77,8 +84,19 @@ def validate_dataset(documents, cases) -> tuple[list[dict], list[dict]]:
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("case 必须是对象")
-        query = str(case.get("query", "")).strip()
-        expected = [str(t).strip() for t in case.get("expected_titles", [])]
+        if not isinstance(case.get("query", ""), str):
+            raise ValueError("case query 必须是字符串")
+        query = case.get("query", "").strip()
+        raw_expected = case.get("expected_titles", [])
+        # A bare string here used to be iterated character by
+        # character ("甲乙" silently became expected titles 甲 and
+        # 乙), a dict silently became its keys, and a number/None
+        # raised TypeError past main()'s ValueError handling.
+        if not isinstance(raw_expected, list) or not all(
+            isinstance(t, str) for t in raw_expected
+        ):
+            raise ValueError("case expected_titles 必须是字符串列表")
+        expected = [t.strip() for t in raw_expected]
         expected = [t for t in expected if t]
         if not query or not expected:
             raise ValueError("case query/expected_titles 不能为空")

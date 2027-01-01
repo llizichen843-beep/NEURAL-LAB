@@ -150,6 +150,32 @@ def test_redact_masks_secrets():
     assert "***" in redacted
 
 
+def test_redact_masks_quoted_and_basic_auth_secrets():
+    # JSON / dict-repr pasted into a task quotes the field name, which
+    # the bare key=value pattern used to miss entirely; a quoted value
+    # with spaces used to leak everything after the first word; and
+    # Authorization: Basic credentials were not masked at all.
+    samples = [
+        ('{"api_key": "abcdefgh12345678", "model": "x"}',
+         "abcdefgh12345678"),
+        ("{'password': 'hunter2secret'}", "hunter2secret"),
+        ('{"x-api-key": "abcdefgh12345678"}', "abcdefgh12345678"),
+        ("Authorization: Basic dXNlcjpwYXNzd29yZA==",
+         "dXNlcjpwYXNzd29yZA"),
+    ]
+    for text, leaked in samples:
+        redacted = redact(text)
+        assert leaked not in redacted
+        assert "***" in redacted
+    redacted = redact('password="correct horse battery"')
+    for word in ("correct", "horse", "battery"):
+        assert word not in redacted
+    # Ordinary prose mentioning the scheme word stays readable.
+    assert redact("basic understanding of tokens") == (
+        "basic understanding of tokens"
+    )
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

@@ -259,6 +259,14 @@ class UsageRecorder:
         max_records: int = 1000,
         database_path: str | Path | None = None,
     ):
+        # bool slips past the range check (True == 1) and a float/str
+        # crashes the comparison or deque(maxlen=...) with TypeError
+        # instead of this ValueError; require a real int first,
+        # matching memory limit validation.
+        if isinstance(max_records, bool) or not isinstance(
+            max_records, int
+        ):
+            raise ValueError("USAGE_MAX_RECORDS 必须是整数")
         if max_records < 1:
             raise ValueError("USAGE_MAX_RECORDS 必须至少为 1")
         self.price_table = price_table or PriceTable()

@@ -270,6 +270,33 @@ def test_redact_masks_bare_provider_tokens():
     )
 
 
+def test_redact_masks_stripe_keys_and_pem_private_keys():
+    # Stripe underscore keys miss the sk- rule, whsec_ has no
+    # other marker, and a PEM private-key block's base64 body
+    # has no field name; all landed in the log verbatim.
+    tokens = [
+        "sk_live_" + "a" * 24,
+        "rk_test_" + "b" * 24,
+        "whsec_" + "c" * 32,
+    ]
+    for token in tokens:
+        redacted = redact(f"use {token} here")
+        assert token not in redacted
+        assert "***" in redacted
+    pem = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    redacted = redact(f"key:\n{pem}\ndone")
+    assert "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" not in redacted
+    assert "***" in redacted
+    # Public keys are not secrets and stay readable.
+    pub = "-----BEGIN PUBLIC KEY----- abc -----END PUBLIC KEY-----"
+    assert redact(pub) == pub
+    assert redact("sk_live is a mode") == "sk_live is a mode"
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

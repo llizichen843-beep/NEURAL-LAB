@@ -297,6 +297,37 @@ def test_redact_masks_stripe_keys_and_pem_private_keys():
     assert redact("sk_live is a mode") == "sk_live is a mode"
 
 
+def test_redact_masks_cookie_and_digest_credentials():
+    # Session cookies are bearer credentials: the key=value rule
+    # masked only the first cookie of a list, and names like
+    # sessionid/csrftoken matched no secret keyword. Digest auth
+    # parameters after the first (the response hash) also leaked.
+    samples = [
+        ("Cookie: sessionid=abc123def456; csrftoken=xyz789secret",
+         "abc123def456"),
+        ("Cookie: sessionid=abc123def456; csrftoken=xyz789secret",
+         "xyz789secret"),
+        ("Set-Cookie: auth_session=abc123def456; HttpOnly",
+         "abc123def456"),
+        ('curl -H "Cookie: session=abc123def456" https://x.test',
+         "abc123def456"),
+        ("sessionid=abc123def456", "abc123def456"),
+        ("auth_session=abc123def456", "abc123def456"),
+        ('Authorization: Digest username="admin", '
+         'response="6629fae49393a05397450978507c4ef1"',
+         "6629fae49393a05397450978507c4ef1"),
+    ]
+    for text, leaked in samples:
+        redacted = redact(text)
+        assert leaked not in redacted
+        assert "***" in redacted
+    # Ordinary prose stays readable.
+    assert redact("cookies are tasty") == "cookies are tasty"
+    assert redact("the session starts at nine") == (
+        "the session starts at nine"
+    )
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

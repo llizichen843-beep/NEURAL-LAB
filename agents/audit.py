@@ -51,6 +51,25 @@ _REDACTIONS = (
         ),
         "***",
     ),
+    # Bare provider tokens pasted without a field name. Each
+    # prefix is distinctive and the body length is at least the
+    # provider's real token length, so prose mentioning the
+    # prefix (hf_model, npm_package) stays readable.
+    (
+        re.compile(
+            r"\b(?:AKIA[0-9A-Z]{16}"
+            r"|AIza[0-9A-Za-z_\-]{35}"
+            r"|gh[pousr]_[0-9A-Za-z]{36,}"
+            r"|github_pat_[0-9A-Za-z_]{40,}"
+            r"|glpat-[0-9A-Za-z_\-]{20,}"
+            r"|xox[baprs]-[0-9A-Za-z\-]{10,}"
+            r"|npm_[0-9A-Za-z]{36,}"
+            r"|hf_[0-9A-Za-z]{30,}"
+            r"|pypi-[0-9A-Za-z_\-]{40,}"
+            r"|dop_v1_[0-9a-f]{64})"
+        ),
+        "***",
+    ),
     # key=value / key: value pairs for secret-like field names. The
     # field name may be quoted (JSON / dict repr pasted into a task:
     # {"api_key": "..."}), and the value may be a quoted string

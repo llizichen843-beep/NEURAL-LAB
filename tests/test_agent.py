@@ -245,6 +245,31 @@ def test_redact_masks_bare_jwts():
     assert redact("see notes.txt today") == "see notes.txt today"
 
 
+def test_redact_masks_bare_provider_tokens():
+    # Provider tokens pasted without a field name used to land
+    # in the audit log verbatim.
+    tokens = [
+        "AKIA" + "A" * 16,
+        "AIza" + "a" * 35,
+        "ghp_" + "a" * 36,
+        "github_pat_" + "a" * 40,
+        "glpat-" + "a" * 20,
+        "xoxb-" + "1" * 12 + "-" + "a" * 10,
+        "npm_" + "a" * 36,
+        "hf_" + "a" * 34,
+        "pypi-" + "a" * 40,
+        "dop_v1_" + "a" * 64,
+    ]
+    for token in tokens:
+        redacted = redact(f"use {token} here")
+        assert token not in redacted
+        assert "***" in redacted
+    # Prose mentioning a prefix stays readable.
+    assert redact("the hf_model and npm_package") == (
+        "the hf_model and npm_package"
+    )
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

@@ -48,6 +48,12 @@ class ConversationMemory:
             )
 
     def get_recent(self, session_id: str, limit: int = 12) -> list[dict[str, str]]:
+        # bool/float slip past the range check (True == 1, 1.0 in range)
+        # and a fractional float then crashes inside SQLite with an
+        # IntegrityError instead of this ValueError; require a real int,
+        # matching split_text/recall_at_k validation.
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("limit 必须是整数")
         if not 1 <= limit <= 100:
             raise ValueError("limit 必须在 1 到 100 之间")
         with self._lock, self._connect() as conn:

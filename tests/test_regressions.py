@@ -83,6 +83,12 @@ def test_memory_add_many_is_atomic_and_limit_is_validated(tmp_path):
     ]
     with pytest.raises(ValueError):
         memory.get_recent("demo", limit=0)
+    # Non-integer limits must raise ValueError, not slip past the range
+    # check (True/1.0) or crash inside SQLite (1.5 -> IntegrityError).
+    for bad_limit in (True, 1.0, 1.5, "12", None):
+        with pytest.raises(ValueError):
+            memory.get_recent("demo", limit=bad_limit)
+    assert len(memory.get_recent("demo", limit=1)) == 1
 
 
 def test_knowledge_base_rejects_blank_document_and_searches_title():

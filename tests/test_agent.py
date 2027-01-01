@@ -176,6 +176,31 @@ def test_redact_masks_quoted_and_basic_auth_secrets():
     )
 
 
+def test_redact_masks_compound_secret_field_names():
+    # The secret keyword inside a compound name (client_secret,
+    # refresh_token, secret_key, ...) used to leak verbatim: "_"
+    # is a word character, so the \b anchor never matched, and a
+    # suffix like _key after "secret" blocked the [:=] check.
+    samples = [
+        ("client_secret=abcdefgh12345678", "abcdefgh12345678"),
+        ("refresh_token=abcdefgh12345678", "abcdefgh12345678"),
+        ("aws_secret_access_key=abcdefgh12345678", "abcdefgh12345678"),
+        ("secret_key=abcdefgh12345678", "abcdefgh12345678"),
+        ("private_key=abcdefgh12345678", "abcdefgh12345678"),
+        ("db-password: abcdefgh12345678", "abcdefgh12345678"),
+        ('{"client_secret": "abcdefgh12345678"}', "abcdefgh12345678"),
+    ]
+    for text, leaked in samples:
+        redacted = redact(text)
+        assert leaked not in redacted
+        assert "***" in redacted
+    # Names merely containing a keyword, and ordinary prose, stay
+    # readable.
+    assert redact("monkey=banana") == "monkey=banana"
+    assert redact("secretary=jane") == "secretary=jane"
+    assert redact("the token economy") == "the token economy"
+
+
 def test_summarize_argument_truncates():
     summary = summarize_argument("x" * 500)
     assert len(summary["argument_preview"]) == 120

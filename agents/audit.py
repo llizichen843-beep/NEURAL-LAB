@@ -34,11 +34,22 @@ _REDACTIONS = (
     # field name may be quoted (JSON / dict repr pasted into a task:
     # {"api_key": "..."}), and the value may be a quoted string
     # containing spaces (password="correct horse ..."); a bare \S+
-    # value would stop at the first space and leak the rest.
+    # value would stop at the first space and leak the rest. The
+    # secret keyword may also sit inside a compound name
+    # (client_secret, refresh_token, aws_secret_access_key,
+    # secret_key): a bare \b anchor misses those entirely because
+    # "_" is a word character, so allow [_-]-separated segments
+    # around the keyword. That over-masks harmless names like
+    # token_count=5, which is fine for an audit log; names merely
+    # containing a keyword (monkey=..., secretary=...) have no
+    # separator and stay readable.
     (
         re.compile(
-            r"(?i)[\"']?\b(api[_-]?key|access[_-]?token|auth[_-]?token|"
-            r"authorization|password|passwd|secret|token)[\"']?\s*[:=]\s*"
+            r"(?i)[\"']?\b((?:[a-z0-9]+[_-])*"
+            r"(?:api[_-]?key|access[_-]?token|auth[_-]?token|"
+            r"authorization|password|passwd|secret|token|"
+            r"private[_-]?key|access[_-]?key|credentials?)"
+            r"(?:[_-][a-z0-9]+)*)[\"']?\s*[:=]\s*"
             r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"
         ),
         r"\1=***",

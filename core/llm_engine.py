@@ -41,13 +41,35 @@ def parse_openai_stream_line(line: str) -> StreamChunk | None:
         data = json.loads(payload)
     except json.JSONDecodeError as exc:
         raise RuntimeError("模型服务流式返回的数据格式不符合 Chat Completions 规范") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("模型服务流式返回的数据格式不符合 Chat Completions 规范")
+    if data.get("error"):
+        # OpenAI-compatible providers report mid-stream failures as
+        # an SSE data event carrying an "error" object (the HTTP
+        # status is already 200 by then). Treating it as an empty
+        # chunk would end the stream as a successful -- possibly
+        # partial or empty -- answer that then gets persisted. The
+        # upstream message is never echoed: it may carry request
+        # details, and callers only surface the error type.
+        raise RuntimeError("模型服务在流式返回中报告了错误")
     text = ""
-    try:
-        choices = data.get("choices") or []
-        if choices:
-            text = choices[0].get("delta", {}).get("content") or ""
-    except (AttributeError, IndexError, TypeError) as exc:
-        raise RuntimeError("模型服务流式返回的数据格式不符合 Chat Completions 规范") from exc
+    choices = data.get("choices") or []
+    if not isinstance(choices, list):
+        raise RuntimeError("模型服务流式返回的数据格式不符合 Chat Completions 规范")
+    if choices:
+        first = choices[0]
+        if not isinstance(first, dict):
+            raise RuntimeError(
+                "模型服务流式返回的数据格式不符合 Chat Completions 规范"
+            )
+        # A finishing chunk may omit "delta" entirely; only a
+        # present-but-non-object delta is malformed.
+        delta = first.get("delta")
+        if delta is not None and not isinstance(delta, dict):
+            raise RuntimeError(
+                "模型服务流式返回的数据格式不符合 Chat Completions 规范"
+            )
+        text = (delta or {}).get("content") or ""
     if not isinstance(text, str):
         raise RuntimeError("模型服务流式返回了非文本内容")
     return StreamChunk(text=text, usage=TokenUsage.from_provider_payload(data.get("usage")))
@@ -93,7 +115,14 @@ class OpenAICompatibleProvider(LLMProvider):
     name = "openai_compatible"
     supports_streaming = True
 
-    def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 30.0):
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        timeout: float = 30.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         api_key = api_key.strip()
         if not api_key or api_key == "replace_with_your_api_key":
             raise ValueError("LLM_API_KEY 未配置")
@@ -117,6 +146,16 @@ class OpenAICompatibleProvider(LLMProvider):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        # Injectable for tests (httpx.MockTransport), mirroring the
+        # embedding provider; production leaves it None.
+        self._transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._transport is None:
+            return httpx.AsyncClient(timeout=self.timeout)
+        return httpx.AsyncClient(
+            timeout=self.timeout, transport=self._transport
+        )
 
     async def generate(self, prompt: str, system: str | None = None) -> str:
         result = await self.generate_detailed(prompt, system=system)
@@ -132,7 +171,7 @@ class OpenAICompatibleProvider(LLMProvider):
         url = f"{self.base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {self.api_key}"}
         payload = {"model": self.model, "messages": messages, "temperature": 0.3}
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with self._client() as client:
             response = await client.post(url, headers=headers, json=payload)
             response.raise_for_status()
             data = response.json()
@@ -159,7 +198,7 @@ class OpenAICompatibleProvider(LLMProvider):
             "model": self.model, "messages": messages, "temperature": 0.3,
             "stream": True, "stream_options": {"include_usage": True},
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
+        async with self._client() as client:
             async with client.stream("POST", url, headers=headers, json=payload) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():

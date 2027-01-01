@@ -260,3 +260,7 @@ async def evaluate(request: EvaluateRequest):
         return evaluate_cases(knowledge_base.search, cases, top_k=request.top_k)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except EmbeddingError as exc:
+        # Same contract as /retrieve: an embedding provider failure is
+        # a 502, not an unhandled 500.
+        raise HTTPException(status_code=502, detail=str(exc)) from exc

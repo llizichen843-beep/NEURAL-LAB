@@ -132,6 +132,13 @@ def test_executor_rejects_invalid_timeouts():
         _executor(tool_timeout_seconds=0)
     with pytest.raises(ValueError):
         _executor(model_timeout_seconds=301)
+    # True would silently become a 1-second timeout and "10"/None
+    # crashed the range check with TypeError instead of ValueError.
+    for bad_timeout in (True, "10", None):
+        with pytest.raises(ValueError):
+            _executor(tool_timeout_seconds=bad_timeout)
+        with pytest.raises(ValueError):
+            _executor(model_timeout_seconds=bad_timeout)
 
 
 def test_redact_masks_secrets():

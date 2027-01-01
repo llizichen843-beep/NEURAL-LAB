@@ -28,7 +28,14 @@ class AgentTimeoutError(TimeoutError):
 
 
 def _check_timeout(name: str, value: float) -> float:
-    if not 0 < value <= 300:
+    # Bool is an int subclass (True == 1s) and a string/None timeout
+    # crashes the range comparison with TypeError instead of the
+    # documented ValueError; require a real number first.
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not 0 < value <= 300
+    ):
         raise ValueError(f"{name} 必须在 0 到 300 秒之间")
     return value
 

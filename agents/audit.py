@@ -39,6 +39,23 @@ _REDACTIONS = (
         ),
         r"\1***",
     ),
+    # Authorization: Digest carries comma-separated parameters
+    # (username=..., response="<hash>"); masking only the first
+    # \S+ would leave the response hash in the log, so mask to
+    # the end of the line.
+    (
+        re.compile(r"(?i)(\bauthorization\s*[:=]\s*digest\s+)[^\r\n]*"),
+        r"\1***",
+    ),
+    # Cookie / Set-Cookie headers: session cookies are bearer
+    # credentials, and the key=value rule below would mask only
+    # the first cookie of a "a=1; b=2" list (and names like
+    # sessionid/csrftoken match no secret keyword at all), so
+    # mask the whole header value to the end of the line.
+    (
+        re.compile(r"(?i)(\b(?:set-)?cookie\s*[:=]\s*)[^\r\n]*"),
+        r"\1***",
+    ),
     # Common API-key shapes (sk-..., sk-proj-...).
     (re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"), "sk-***"),
     # PEM private-key blocks pasted whole. The base64 body has no
@@ -104,7 +121,8 @@ _REDACTIONS = (
         re.compile(
             r"(?i)[\"']?\b((?:[a-z0-9]+[_-])*"
             r"(?:api[_-]?key|access[_-]?token|auth[_-]?token|"
-            r"authorization|password|passwd|secret|token|"
+            r"authorization|password|passwd|secret|token|cookie|"
+            r"session(?:[_-]?id)?|"
             r"private[_-]?key|access[_-]?key|credentials?)"
             r"(?:[_-][a-z0-9]+)*)[\"']?\s*[:=]\s*"
             r"(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|\S+)"

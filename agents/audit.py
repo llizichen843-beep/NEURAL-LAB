@@ -60,12 +60,29 @@ _REDACTIONS = (
     (re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}"), "sk-***"),
     # PEM private-key blocks pasted whole. The base64 body has no
     # field name, so only the BEGIN/END markers identify it; mask
-    # the whole block (DOTALL: real blocks span lines). Public
-    # keys / certificates stay readable -- they are not secrets.
+    # the whole block (DOTALL: real blocks span lines). A block
+    # truncated before its END marker (copy/paste cut short) has
+    # no closing marker to stop at, so mask from BEGIN to the end
+    # of the text instead of leaking the body. Public keys /
+    # certificates stay readable -- they are not secrets.
     (
         re.compile(
-            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
-            r"-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+            r"(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|.*\Z)",
+            re.DOTALL,
+        ),
+        "***",
+    ),
+    # The mirror truncation: only the tail of a private-key block
+    # was pasted, so an END marker appears with no BEGIN before
+    # it and the base64 lines ahead of it are key material. Mask
+    # everything up to that marker; over-masking prose before a
+    # stray END marker is fine for an audit log. Complete blocks
+    # are already gone by the rule above, so this only fires on
+    # orphan END markers.
+    (
+        re.compile(
+            r".*-----END [A-Z0-9 ]*PRIVATE KEY-----",
             re.DOTALL,
         ),
         "***",
